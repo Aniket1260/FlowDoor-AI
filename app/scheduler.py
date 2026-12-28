@@ -139,17 +139,22 @@ async def run_discovery_pipeline(
             db.update_opportunity(opp["id"], {"status": "skipped"})
             continue
 
-        # Drop guessed pattern emails (careers@/founders@) when require_verified_email is True,
-        # while keeping real emails from direct posts, Serper public listings, Hunter, Prospeo, Apollo.
-        if cfg.require_verified_email and contact_info.get("email_source") == "pattern":
-            logger.info(
-                "Skipping %s — only guessed pattern email found (%s).",
-                opp["company_name"],
-                contact_info.get("email"),
-            )
-            skipped_unverified += 1
-            db.update_opportunity(opp["id"], {"status": "skipped"})
-            continue
+        # Bounce protection: only queue emails that are explicitly verified OR posted directly
+        # in the hiring post/JD. Unverified Snov/Hunter/Serper guesses caused a 23% bounce rate.
+        if cfg.require_verified_email:
+            source = contact_info.get("email_source")
+            is_verified = bool(contact_info.get("verified", False))
+            if source == "pattern" or (source != "direct" and not is_verified):
+                logger.info(
+                    "Skipping %s — unverified email (%s, verified=%s: %s).",
+                    opp["company_name"],
+                    source,
+                    is_verified,
+                    contact_info.get("email"),
+                )
+                skipped_unverified += 1
+                db.update_opportunity(opp["id"], {"status": "skipped"})
+                continue
 
         normalized_email = contact_info["email"].strip().lower()
         contact_info["email"] = normalized_email
