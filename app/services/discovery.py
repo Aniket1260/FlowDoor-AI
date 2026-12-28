@@ -48,6 +48,7 @@ NOISE_COMPANY_NAMES = {
     "naukri",
     "foundit",
     "monster",
+    "monster vietnam",
     "indeed",
     "glassdoor",
     "greenhouse",
@@ -67,7 +68,51 @@ NOISE_COMPANY_NAMES = {
     "careers",
     "boards",
     "jobs",
+    "job search",
     "unknown",
+    # Cities, countries, regions & work modes (never treat as a company name!)
+    "bengaluru",
+    "bangalore",
+    "hyderabad",
+    "pune",
+    "noida",
+    "delhi",
+    "new delhi",
+    "mumbai",
+    "chennai",
+    "kolkata",
+    "gurugram",
+    "gurgaon",
+    "ahmedabad",
+    "jaipur",
+    "indore",
+    "india",
+    "remote",
+    "hybrid",
+    "onsite",
+    "vietnam",
+    "singapore",
+    "dubai",
+    "uae",
+    "uk",
+    "usa",
+    "us",
+    "canada",
+    "germany",
+    "netherlands",
+    "switzerland",
+    "japan",
+    "ireland",
+    "sweden",
+    "denmark",
+    "australia",
+    "new zealand",
+    "europe",
+    "apac",
+    "emea",
+    "full time",
+    "intern",
+    "internship",
 }
 
 
@@ -104,12 +149,15 @@ def _guess_company_from_result(title: str, url: str) -> str:
             parts = [p.strip() for p in title.split(sep) if p.strip()]
             if len(parts) >= 2:
                 candidate = parts[1] if sep == " at " else parts[-1]
-                for noise in ("LinkedIn", "Naukri.com", "Naukri", "foundit", "Foundit", "on X", "X", "Twitter"):
-                    candidate = re.sub(rf"\b{re.escape(noise)}\b", "", candidate, flags=re.IGNORECASE).strip(" -|—:()")
+                for noise in ("LinkedIn", "Naukri.com", "Naukri", "foundit", "Foundit", "on X", "X", "Twitter", "Job Search"):
+                    candidate = re.sub(rf"\b{re.escape(noise)}\b", "", candidate, flags=re.IGNORECASE).strip(" -|—:().…")
+                # Strip trailing truncation ellipses and split remaining trailing separators
+                candidate = candidate.rstrip(".… ").strip()
                 if (
                     candidate
                     and 2 < len(candidate) <= 50
                     and candidate.lower() not in NOISE_COMPANY_NAMES
+                    and "monster" not in candidate.lower()
                 ):
                     return candidate
 

@@ -373,6 +373,30 @@ class WhatsAppCommandHandler:
             await self.whatsapp.send_text(from_phone, msg)
             return msg
 
+        if lower in ("show", "show cards", "show them", "show again", "show them again", "resend", "cards") or (
+            "show" in lower and ("card" in lower or "them" in lower or "draft" in lower or "pending" in lower)
+        ):
+            pending = self.repo.list_threads(status="pending_approval", limit=self.settings.max_drafts_per_run)
+            if not pending:
+                msg = "No pending drafts waiting right now. Send `find` to discover fresh companies!"
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+            remaining = self._remaining_slots()
+            for t in pending:
+                await self.whatsapp.send_draft_preview(
+                    to_phone=from_phone,
+                    thread_id=t["id"],
+                    company_name=t["company_name"],
+                    role_title=t["role_title"],
+                    recipient_email=t["recipient_email"],
+                    subject=t["subject"],
+                    body=t["initial_draft_body"],
+                    remaining_slots=remaining,
+                )
+            msg = f"Shown {len(pending)} pending draft card(s) above. Tap Send / Edit / Skip, or reply `send all`."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
         if lower in ("pending", "queue", "drafts"):
             pending = self.repo.list_threads(status="pending_approval", limit=20)
             if not pending:

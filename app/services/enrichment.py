@@ -83,6 +83,38 @@ BAD_COMPANY_SLUGS = {
     "jazzhr",
     "applytojob",
     "unknown",
+    "bengaluru",
+    "bangalore",
+    "hyderabad",
+    "pune",
+    "noida",
+    "delhi",
+    "newdelhi",
+    "mumbai",
+    "chennai",
+    "kolkata",
+    "gurugram",
+    "gurgaon",
+    "india",
+    "remote",
+    "hybrid",
+    "onsite",
+    "vietnam",
+    "singapore",
+    "dubai",
+    "uae",
+    "canada",
+    "germany",
+    "netherlands",
+    "switzerland",
+    "japan",
+    "ireland",
+    "sweden",
+    "denmark",
+    "australia",
+    "newzealand",
+    "intern",
+    "internship",
 }
 
 
@@ -108,7 +140,7 @@ def infer_domain(company_name: str, job_url: Optional[str] = None) -> Optional[s
         if host and not any(host.endswith(jb) for jb in JOB_BOARD_HOSTS):
             return host
     slug = re.sub(r"[^a-z0-9]", "", (company_name or "").lower())
-    if slug and len(slug) > 2 and slug not in BAD_COMPANY_SLUGS:
+    if slug and len(slug) > 2 and slug not in BAD_COMPANY_SLUGS and "monster" not in slug:
         candidate = f"{slug}.com"
         if not any(candidate.endswith(jb) for jb in JOB_BOARD_HOSTS):
             return candidate
