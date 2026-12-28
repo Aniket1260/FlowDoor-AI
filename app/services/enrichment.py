@@ -22,7 +22,22 @@ IGNORED_EMAIL_DOMAINS = {
     "schema.org",
     "wixpress.com",
 }
-IGNORED_EMAIL_PREFIXES = ("noreply@", "no-reply@", "donotreply@", "privacy@", "legal@")
+IGNORED_EMAIL_PREFIXES = (
+    "noreply@",
+    "no-reply@",
+    "donotreply@",
+    "privacy@",
+    "legal@",
+    "support@",
+    "help@",
+    "billing@",
+    "sales@",
+    "security@",
+    "press@",
+    "abuse@",
+    "contact@",
+    "info@",
+)
 
 JOB_BOARD_HOSTS = (
     "linkedin.com",
