@@ -52,12 +52,12 @@ class WhatsAppCommandHandler:
 
         if self.repo.has_thread_for_email(
             thread["recipient_email"],
-            statuses=["sent", "replied", "interview", "closed"],
+            statuses=["sent", "replied", "interview", "closed", "skipped"],
         ):
             self.repo.update_thread(thread["id"], {"status": "skipped"})
             return (
-                f"Skipped duplicate email to *{thread['company_name']}* "
-                f"({thread['recipient_email']}) — already contacted."
+                f"Skipped *{thread['company_name']}* "
+                f"({thread['recipient_email']}) — already contacted or previously skipped."
             )
 
         remaining = self._remaining_slots()

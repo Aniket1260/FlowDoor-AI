@@ -179,6 +179,7 @@ async def run_discovery_pipeline(
                 "interview",
                 "bounced",
                 "closed",
+                "skipped",
             ],
         ):
             logger.info(

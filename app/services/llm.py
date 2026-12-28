@@ -207,6 +207,14 @@ class LLMService:
     ) -> Dict[str, str]:
         """Draft a concise, specific cold email or referral request."""
         prof = profile or load_candidate_profile(self.settings.profile_yaml_path)
+        include_redirect = source not in ("linkedin_referral", "x_post")
+        redirect_rule = (
+            "  4. Optional redirect: since this is cold outreach (not a direct referral post), you MAY add one natural, varied line "
+            "(do NOT repeat the exact wording every time — e.g., 'If another team owns this, happy to be pointed their way.' "
+            "or 'Let me know if someone else handles infra hiring.'). Skip it if it feels forced.\n"
+            if include_redirect
+            else "  4. Do NOT ask 'If this isn't you, who should I speak to?' — they directly posted about hiring/referrals.\n"
+        )
         system = (
             "You write concise, natural, high-converting cold outreach and referral emails for tech roles.\n"
             "Subject line rules:\n"
@@ -215,14 +223,14 @@ class LLMService:
             "- NEVER use generic template phrases like 'OpenTofu contributions and your DevOps role', 'your DevOps pipeline', 'your DevOps role', 'Quick question', 'Job application', or 'Seeking opportunity'.\n"
             "- Vary your hook across emails: specific merged OpenTofu PR/Go fix, Visual Rift (70% faster AWS provisioning), Capgemini Agentic AI/Airflow/Beam, or the company's product/location/stack.\n"
             "- No hype, no exclamation marks.\n"
-            "Body rules (4-part Cold Emailing 101 format):\n"
+            "Body rules:\n"
             "- Plain text only. NO bullet points. Under 110 words.\n"
             "- Do NOT mention attaching a resume PDF unless the source explicitly says to send a resume.\n"
-            "- Include these 4 short parts in order:\n"
+            "- Include these short parts in order:\n"
             "  1. Why them: one line that could only have been written to this specific company/person/post.\n"
             "  2. Your proof: ONE strong concrete proof point with a number from the candidate profile (e.g., 6 merged OpenTofu PRs in Go, Visual Rift cutting manual AWS setup by 70%, or Capgemini Agentic AI/Airflow/Beam — never invent facts; vary which proof you lead with!). Include GitHub URL once.\n"
             "  3. One ask: EITHER a brief 10-min chat OR one single question — never both.\n"
-            "  4. The next name: end with a natural line like 'If this isn't you, who should I speak to?'\n"
+            f"{redirect_rule}"
             "- Sign off simply with the candidate's first name.\n"
             '- Respond ONLY with valid JSON: {"subject": "...", "body": "..."}.'
         )
