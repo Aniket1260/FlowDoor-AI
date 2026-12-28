@@ -252,9 +252,26 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=cfg.timezone)
 
     async def _job_discover():
-        logger.info("Running scheduled discovery pipeline...")
+        logger.info("Running nightly 12:00 AM discovery pipeline...")
         res = await run_discovery_pipeline(settings=cfg)
         logger.info("Discovery pipeline done: %s", res)
+        messenger, target_chat = _get_messenger(cfg)
+        if res.get("drafted"):
+            msg = (
+                f"Nightly Discovery Complete!\n"
+                f"Found {res['discovered']} postings, scored {res['scored']}, "
+                f"sent {len(res['drafted'])} draft card(s) above: {', '.join(res['drafted'])}.\n"
+                "Reply `send all` to approve them or tap Send / Edit / Skip on each."
+            )
+        else:
+            sk = res.get("skipped") or {}
+            msg = (
+                f"Nightly Discovery Complete!\n"
+                f"Checked {res['discovered']} postings (scored {res['scored']}). "
+                f"No fresh verified cards today (no_email={sk.get('no_email', 0)}, "
+                f"pattern_only={sk.get('pattern_only', 0)}, dup={sk.get('duplicate_email', 0)})."
+            )
+        await messenger.send_text(target_chat, msg)
 
     async def _job_followups():
         logger.info("Running scheduled zero-tap follow-up worker...")
@@ -278,8 +295,9 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
 
     scheduler.add_job(
         _job_discover,
-        "interval",
-        hours=cfg.discovery_interval_hours,
+        "cron",
+        hour=cfg.discovery_cron_hour,
+        minute=cfg.discovery_cron_minute,
         id="flowdoor_discovery",
         replace_existing=True,
     )
