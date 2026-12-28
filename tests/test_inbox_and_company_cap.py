@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List
+
+from app.config import Settings
+from app.db.client import InMemoryRepository
+from app.services.gmail_composio import ComposioGmailService
+from app.services.inbox_monitor import InboxMonitor
+from app.services.llm import LLMService
+
+
+class FakeGmailInbox(ComposioGmailService):
+    def __init__(self, threads: Dict[str, List[Dict[str, Any]]]) -> None:
+        self.threads = threads
+
+    def fetch_thread_messages(self, gmail_thread_id: str) -> List[Dict[str, Any]]:
+        return self.threads.get(gmail_thread_id, [])
+
+
+class FakeLLMClassifier(LLMService):
+    async def classify_reply(self, subject: str, body: str) -> str:
+        if "interview" in body.lower():
+            return "interview"
+        if "out of office" in body.lower():
+            return "ooo"
+        return "reply"
+
+
+class FakeMessenger:
+    def __init__(self) -> None:
+        self.texts: List[str] = []
+
+    async def send_text(self, to_phone: str, text: str) -> Dict[str, Any]:
+        self.texts.append(text)
+        return {"ok": True}
+
+
+def test_inbox_monitor_classifies_interview_bounce_and_ooo():
+    cfg = Settings(llm_provider="gemini", gemini_api_key="test-key", dry_run=True)
+    repo = InMemoryRepository()
+    messenger = FakeMessenger()
+
+    c1 = repo.create_contact(email="hm@bigco.com")
+    t_int = repo.create_thread(
+        contact_id=c1["id"],
+        company_name="BigCo",
+        role_title="DevOps Engineer",
+        recipient_email="hm@bigco.com",
+        subject="OpenTofu contributions",
+        initial_draft_body="Hi",
+        status="sent",
+    )
+    repo.update_thread(t_int["id"], {"gmail_thread_id": "gt_int", "last_message_id": "m1"})
+
+    c2 = repo.create_contact(email="bad@deadco.com")
+    t_bnc = repo.create_thread(
+        contact_id=c2["id"],
+        company_name="DeadCo",
+        role_title="SRE",
+        recipient_email="bad@deadco.com",
+        subject="SRE role",
+        initial_draft_body="Hi",
+        status="sent",
+    )
+    repo.update_thread(t_bnc["id"], {"gmail_thread_id": "gt_bnc", "last_message_id": "m2"})
+
+    c3 = repo.create_contact(email="cto@startup.io")
+    t_ooo = repo.create_thread(
+        contact_id=c3["id"],
+        company_name="StartupIO",
+        role_title="Cloud Engineer",
+        recipient_email="cto@startup.io",
+        subject="Cloud role",
+        initial_draft_body="Hi",
+        status="sent",
+    )
+    repo.update_thread(t_ooo["id"], {"gmail_thread_id": "gt_ooo", "last_message_id": "m3"})
+
+    gmail = FakeGmailInbox(
+        {
+            "gt_int": [
+                {"id": "m1"},
+                {"id": "m1_r", "subject": "Re: OpenTofu", "messageText": "Let's schedule an interview next week!"},
+            ],
+            "gt_bnc": [
+                {"id": "m2"},
+                {"id": "m2_r", "subject": "Delivery Status Notification (Failure)", "messageText": "Address not found."},
+            ],
+            "gt_ooo": [
+                {"id": "m3"},
+                {"id": "m3_r", "subject": "Auto-Reply", "messageText": "I am out of office until Monday."},
+            ],
+        }
+    )
+    monitor = InboxMonitor(settings=cfg, repo=repo, gmail=gmail, llm=FakeLLMClassifier(cfg))
+    res = asyncio.run(monitor.sync_once(messenger=messenger, target_chat="1242076281"))
+
+    assert res.checked == 3
+    assert repo.get_thread(t_int["id"])["status"] == "interview"
+    assert repo.get_thread(t_int["id"])["next_followup_at"] is None
+    assert repo.get_thread(t_bnc["id"])["status"] == "bounced"
+    assert repo.get_thread(t_bnc["id"])["next_followup_at"] is None
+    assert repo.get_thread(t_ooo["id"])["status"] == "sent"
+    assert repo.get_thread(t_ooo["id"])["next_followup_at"] is not None
+    assert res.alerts_sent == 2  # interview + bounce alert (OOO stays quiet)
+
+
+def test_company_count_helper():
+    repo = InMemoryRepository()
+    c1 = repo.create_contact(email="a@google.com")
+    c2 = repo.create_contact(email="b@google.com")
+    repo.create_thread(c1["id"], "Google", "DevOps", "a@google.com", "S1", "B1", status="sent")
+    repo.create_thread(c2["id"], "google", "SRE", "b@google.com", "S2", "B2", status="pending_approval")
+    assert repo.count_threads_for_company("Google", statuses=["sent", "pending_approval"]) == 2

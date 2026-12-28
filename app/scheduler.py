@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+from app.config import Settings, get_settings
+from app.db.client import BaseRepository, get_repository
+from app.services.discovery import DiscoveryService
+from app.services.enrichment import EnrichmentService
+from app.services.followup_worker import FollowUpWorker
+from app.services.inbox_monitor import InboxMonitor
+from app.services.llm import LLMService
+from app.services.telegram import TelegramService
+from app.services.whatsapp import WhatsAppService
+
+logger = logging.getLogger(__name__)
+
+
+def _get_messenger(settings: Settings):
+    if settings.messaging_channel.lower() == "telegram":
+        return TelegramService(settings), settings.telegram_allowed_chat_id or "0"
+    return WhatsAppService(settings), settings.whatsapp_user_phone or "910000000000"
+
+
+async def run_discovery_pipeline(
+    settings: Optional[Settings] = None,
+    repo: Optional[BaseRepository] = None,
+    discovery: Optional[DiscoveryService] = None,
+    enrichment: Optional[EnrichmentService] = None,
+    llm: Optional[LLMService] = None,
+    messenger: Any = None,
+    target_chat: Optional[str] = None,
+    max_drafts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """End-to-end Phase 4 sweep: discover -> dedupe -> score -> enrich -> draft -> notify."""
+    cfg = settings or get_settings()
+    db = repo or get_repository(cfg)
+    disc = discovery or DiscoveryService(cfg)
+    enr = enrichment or EnrichmentService(cfg, db)
+    model = llm or LLMService(cfg)
+    if messenger is None or target_chat is None:
+        messenger, target_chat = _get_messenger(cfg)
+
+    draft_limit = max_drafts if max_drafts is not None else cfg.max_drafts_per_run
+
+    raw_items = await disc.discover_all()
+    saved: List[Dict[str, Any]] = []
+    for item in raw_items:
+        row = db.upsert_opportunity(item)
+        saved.append(row)
+
+    # Score newly discovered opportunities (cap at 8 per run for Gemini's 15 RPM free tier)
+    scored_count = 0
+    for opp in db.list_opportunities(status="new", min_score=0, limit=50):
+        if scored_count >= 8:
+            break
+        if cfg.llm_configured:
+            if opp.get("match_score", 0) > 0:
+                continue
+            try:
+                score_info = await model.score_opportunity(
+                    company_name=opp["company_name"],
+                    role_title=opp["role_title"],
+                    source=opp["source"],
+                    post_text=opp.get("post_text") or "",
+                )
+                db.update_opportunity(
+                    opp["id"],
+                    {
+                        "match_score": score_info["match_score"],
+                        "company_size": score_info["company_size"],
+                    },
+                )
+                scored_count += 1
+            except Exception as exc:
+                logger.warning(
+                    "LLM scoring paused (%s) — continuing with already-scored opportunities.",
+                    exc,
+                )
+                break
+
+    # Enrich, draft, and send preview cards for top-matching opportunities
+    drafted: List[str] = []
+    enriched_count = 0
+    skipped_no_email = 0
+    skipped_unverified = 0
+    skipped_cap = 0
+    skipped_dup = 0
+    usage = db.get_daily_usage()
+    remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
+
+    candidates = db.list_opportunities(
+        status="new", min_score=cfg.min_match_score, limit=max(25, draft_limit * 5)
+    )
+    for opp in candidates:
+        if len(drafted) >= draft_limit:
+            break
+
+        # Smart company-level cap (configurable in .env; set 0 for unlimited):
+        # - Startups: default max 1 active contact
+        # - Mid-size & Large product companies: default max 5 different contacts
+        company_size = (opp.get("company_size") or "startup").lower()
+        max_per_company = (
+            cfg.max_contacts_startup
+            if company_size == "startup"
+            else cfg.max_contacts_mid_large
+        )
+        active_statuses = [
+            "pending_approval",
+            "editing",
+            "held",
+            "approved",
+            "sent",
+            "replied",
+            "interview",
+            "closed",
+        ]
+        if (
+            max_per_company > 0
+            and db.count_threads_for_company(opp["company_name"], statuses=active_statuses)
+            >= max_per_company
+        ):
+            logger.info(
+                "Skipping %s — already at company cap (%s contact(s) for size=%s).",
+                opp["company_name"],
+                max_per_company,
+                company_size,
+            )
+            skipped_cap += 1
+            db.update_opportunity(opp["id"], {"status": "skipped"})
+            continue
+
+        contact_info = await enr.enrich_opportunity(opp)
+        if not contact_info:
+            skipped_no_email += 1
+            db.update_opportunity(opp["id"], {"status": "skipped"})
+            continue
+
+        # Drop guessed pattern emails (careers@/founders@) when require_verified_email is True,
+        # while keeping real emails from direct posts, Serper public listings, Hunter, Prospeo, Apollo.
+        if cfg.require_verified_email and contact_info.get("email_source") == "pattern":
+            logger.info(
+                "Skipping %s — only guessed pattern email found (%s).",
+                opp["company_name"],
+                contact_info.get("email"),
+            )
+            skipped_unverified += 1
+            db.update_opportunity(opp["id"], {"status": "skipped"})
+            continue
+
+        normalized_email = contact_info["email"].strip().lower()
+        contact_info["email"] = normalized_email
+        if db.has_thread_for_email(
+            normalized_email,
+            statuses=[
+                "pending_approval",
+                "editing",
+                "held",
+                "approved",
+                "sent",
+                "replied",
+                "interview",
+                "bounced",
+                "closed",
+            ],
+        ):
+            logger.info(
+                "Skipping %s (%s) — email %s already has a draft or sent thread.",
+                opp["company_name"],
+                opp["role_title"],
+                normalized_email,
+            )
+            skipped_dup += 1
+            db.update_opportunity(opp["id"], {"status": "skipped"})
+            continue
+
+        contact = db.create_contact(
+            opportunity_id=opp["id"],
+            email=contact_info["email"],
+            full_name=contact_info.get("full_name"),
+            title=contact_info.get("title"),
+            email_source=contact_info["email_source"],
+            email_confidence=contact_info["email_confidence"],
+            verified=contact_info["verified"],
+        )
+        enriched_count += 1
+
+        if cfg.llm_configured:
+            draft = await model.draft_initial_email(
+                company_name=opp["company_name"],
+                role_title=opp["role_title"],
+                recipient_name=contact_info.get("full_name"),
+                source=opp["source"],
+                context_text=opp.get("post_text") or "",
+                job_url=opp.get("job_url"),
+            )
+        else:
+            draft = {
+                "subject": f"{opp['role_title']} at {opp['company_name']}",
+                "body": (
+                    f"Hi {contact_info.get('full_name') or 'there'},\n\n"
+                    f"I saw the {opp['role_title']} opening at {opp['company_name']} "
+                    "and attached my resume for quick context.\n\nThanks!"
+                ),
+            }
+
+        thread = db.create_thread(
+            opportunity_id=opp["id"],
+            contact_id=contact["id"],
+            company_name=opp["company_name"],
+            role_title=opp["role_title"],
+            recipient_name=contact_info.get("full_name"),
+            recipient_email=contact_info["email"],
+            subject=draft["subject"],
+            initial_draft_body=draft["body"],
+            status="pending_approval",
+        )
+        db.update_opportunity(opp["id"], {"status": "queued"})
+
+        await messenger.send_draft_preview(
+            to_phone=target_chat,
+            thread_id=thread["id"],
+            company_name=opp["company_name"],
+            role_title=opp["role_title"],
+            recipient_email=contact_info["email"],
+            subject=draft["subject"],
+            body=draft["body"],
+            remaining_slots=remaining_slots,
+        )
+        drafted.append(f"{opp['company_name']} ({contact_info['email_source']})")
+
+    return {
+        "discovered": len(raw_items),
+        "saved": len(saved),
+        "scored": scored_count,
+        "candidates": len(candidates),
+        "enriched": enriched_count,
+        "drafted": drafted,
+        "skipped": {
+            "no_email": skipped_no_email,
+            "pattern_only": skipped_unverified,
+            "company_cap": skipped_cap,
+            "duplicate_email": skipped_dup,
+        },
+    }
+
+
+def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
+    cfg = settings or get_settings()
+    scheduler = AsyncIOScheduler(timezone=cfg.timezone)
+
+    async def _job_discover():
+        logger.info("Running scheduled discovery pipeline...")
+        res = await run_discovery_pipeline(settings=cfg)
+        logger.info("Discovery pipeline done: %s", res)
+
+    async def _job_followups():
+        logger.info("Running scheduled zero-tap follow-up worker...")
+        worker = FollowUpWorker(settings=cfg)
+        res = await worker.run_once(ignore_window=False)
+        if res.sent or res.cancelled_replied:
+            messenger, target_chat = _get_messenger(cfg)
+            lines = ["Auto Follow-Up Update"]
+            if res.sent:
+                lines.append("Sent: " + ", ".join(res.sent))
+            if res.cancelled_replied:
+                lines.append("Replies detected (stopped): " + ", ".join(res.cancelled_replied))
+            await messenger.send_text(target_chat, "\n".join(lines))
+
+    async def _job_inbox_sync():
+        logger.info("Running scheduled Gmail inbox monitor...")
+        messenger, target_chat = _get_messenger(cfg)
+        monitor = InboxMonitor(settings=cfg)
+        res = await monitor.sync_once(messenger=messenger, target_chat=target_chat)
+        logger.info("Inbox sync done: checked=%s updated=%s", res.checked, res.updated)
+
+    scheduler.add_job(
+        _job_discover,
+        "interval",
+        hours=cfg.discovery_interval_hours,
+        id="flowdoor_discovery",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _job_followups,
+        "interval",
+        hours=cfg.followup_interval_hours,
+        id="flowdoor_followups",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _job_inbox_sync,
+        "interval",
+        minutes=30,
+        id="flowdoor_inbox_sync",
+        replace_existing=True,
+    )
+    return scheduler

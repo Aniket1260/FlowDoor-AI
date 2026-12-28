@@ -1,0 +1,101 @@
+# Copy this to data/profile.yaml and fill in your real details.
+# (data/profile.yaml is gitignored so your personal info stays local.)
+
+candidate:
+  full_name: "Aniket"
+  email: "anket1260@gmail.com"
+  phone: "+91-9813913185"
+  location: "Pune, Maharashtra, India"
+  github_url: "https://github.com/aniket1260"
+  linkedin_url: "https://linkedin.com/in/aniket1260"
+  portfolio_url: ""
+  resume_pdf_path: "data/resume.pdf"
+
+targeting:
+  roles:
+    - "DevOps Engineer"
+    - "Site Reliability Engineer"
+    - "Platform Engineer"
+    - "Cloud Engineer"
+    - "Software Engineer"
+    - "Backend Engineer"
+  preferred_locations:
+    - "Bengaluru"
+    - "Remote"
+    - "Hyderabad"
+    - "Pune"
+    - "Noida"
+  # Target early-career / 1-2 years experience roles
+  experience_years: "1-2"
+  experience_keywords:
+    - "1-2 years"
+    - "0-2 years"
+    - "1+ years"
+    - "2 years"
+    - "SDE 1"
+    - "SDE-1"
+    - "Junior"
+    - "Associate"
+  # Also target international roles that explicitly offer visa sponsorship / relocation
+  visa_sponsorship: true
+  visa_keywords:
+    - "visa sponsorship"
+    - "relocation"
+    - "relocation support"
+    - "sponsors visa"
+  company_sizes:
+    - "startup"
+    - "mid"
+    - "large"
+
+highlights:
+  summary: >-
+    Software Engineer at Capgemini building autonomous Agentic AI systems on GCP (ADK, Vertex AI Agent Engine)
+    and distributed ETL pipelines (Apache Airflow, Cloud Composer, Apache Beam).
+    Active OpenTofu (Linux Foundation) open-source contributor in Go, B.Tech CSE (DevOps) graduate,
+    and certified across GCP (4x), AWS (Solutions Architect Associate), and OCI (DevOps Professional).
+  education: "B.Tech Computer Science Engineering (DevOps), University of Petroleum and Energy Studies (2021-2025), CGPA 7.36/10"
+  experience:
+    - "Capgemini — Software Engineer (Jan 2026-Present, Pune): Architected autonomous Agentic AI systems with Google Cloud ADK on Vertex AI Agent Engine; built scalable ETL workflows with Apache Airflow/Cloud Composer and Apache Beam pipelines."
+    - "Xebia — Project Intern (Jun-Jul 2024): Built GitHub Actions CI/CD pipelines, integrated Selenium/TestNG quality gates, and containerized an EdTech web app with Docker."
+    - "MTAB Technology Center Pvt Ltd — Cloud & DevOps Intern (Jul-Aug 2023): Deployed PHP app on AWS (EC2, S3, security groups) and automated Odoo Linux server setup."
+  key_projects:
+    - "OpenTofu (Open-Source Contributor, Go/CLI/IaC — Linux Foundation): Six merged PRs into opentofu/opentofu — #4926 (fail and exit non-zero when resource cleanup fails in tofu test), #4898 (skip locals for overridden modules in LocalTransformer), #4619 (update tofu providers mirror JSON output with use_mirror_credentials: true), #4584 (only forward provider installation credentials when use_mirror_credentials is set), #4396 (fix repeated tofu plan warnings for multiple resources), and #4377 (fix incorrect plan -replace warnings); open PR #4986 (dependency lock file docs for 1.12.0)."
+    - "Visual Rift (Terraform, Ansible, Docker, K8s, AWS, React, Node.js): Built a self-service cloud infrastructure provisioning platform cutting manual setup effort by over 70%."
+  certifications:
+    - "Oracle Cloud Infrastructure 2025 Certified DevOps Professional"
+    - "AWS Certified Solutions Architect – Associate"
+    - "Google Cloud Professional Cloud DevOps Engineer"
+    - "Google Cloud Professional Data Engineer"
+    - "Google Cloud Professional Cloud Database Engineer"
+    - "Google Cloud Associate Cloud Engineer"
+  skills:
+    - "Python"
+    - "Go (Golang)"
+    - "Bash"
+    - "Java"
+    - "Linux"
+    - "Git"
+    - "GCP (Vertex AI Agent Engine, ADK, GKE, Cloud Composer)"
+    - "AWS (EC2, S3, VPC, IAM, EKS)"
+    - "OpenTofu"
+    - "Terraform"
+    - "Ansible"
+    - "Docker"
+    - "Kubernetes (K8s)"
+    - "Helm"
+    - "GitHub Actions"
+    - "Jenkins"
+    - "Maven"
+    - "Prometheus"
+    - "Grafana"
+    - "SonarQube"
+    - "Apache Airflow"
+    - "Apache Beam"
+
+# Target companies whose free public ATS JSON feeds (Greenhouse / Lever / Ashby)
+# are polled directly at ₹0 cost. Add/remove slugs anytime!
+target_ats_boards:
+  greenhouse: []
+  lever: []
+  ashby: []

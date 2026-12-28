@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import logging
+import re
+from typing import Dict, List, Optional
+
+from app.config import Settings, get_settings
+from app.db.client import (
+    BaseRepository,
+    compute_next_followup_at,
+    get_repository,
+    utc_now_iso,
+)
+from app.services.gmail_composio import ComposioGmailService
+from app.services.inbox_monitor import InboxMonitor
+from app.services.llm import LLMService
+from app.services.whatsapp import WhatsAppService
+
+logger = logging.getLogger(__name__)
+
+EDIT_STATE_KEY = "editing_thread_id"
+
+
+class WhatsAppCommandHandler:
+    """Processes WhatsApp interactive buttons and text commands."""
+
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        repo: Optional[BaseRepository] = None,
+        whatsapp: Optional[WhatsAppService] = None,
+        gmail: Optional[ComposioGmailService] = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.repo = repo or get_repository(self.settings)
+        self.whatsapp = whatsapp or WhatsAppService(self.settings)
+        self.gmail = gmail or ComposioGmailService(self.settings)
+
+    def _remaining_slots(self) -> int:
+        usage = self.repo.get_daily_usage()
+        return max(0, self.settings.daily_first_email_cap - usage["first_emails_sent"])
+
+    def _approve_and_send(self, thread: Dict) -> str:
+        usage = self.repo.get_daily_usage()
+        if usage["paused"]:
+            return "Outreach is currently paused. Reply *resume* to continue."
+
+        if thread["status"] not in ("pending_approval", "editing", "held"):
+            return (
+                f"{thread['company_name']} is already marked as *{thread['status']}*."
+            )
+
+        if self.repo.has_thread_for_email(
+            thread["recipient_email"],
+            statuses=["sent", "replied", "interview", "closed"],
+        ):
+            self.repo.update_thread(thread["id"], {"status": "skipped"})
+            return (
+                f"Skipped duplicate email to *{thread['company_name']}* "
+                f"({thread['recipient_email']}) — already contacted."
+            )
+
+        remaining = self._remaining_slots()
+        if remaining <= 0:
+            return (
+                f"Daily limit reached ({self.settings.daily_first_email_cap}/{self.settings.daily_first_email_cap} "
+                f"first emails sent today). {thread['company_name']} stays queued for tomorrow."
+            )
+
+        # Atomically claim the thread so rapid double-taps on Send never send twice
+        self.repo.update_thread(thread["id"], {"status": "approved"})
+
+        result = self.gmail.send_email(
+            recipient_email=thread["recipient_email"],
+            subject=thread["subject"],
+            body=thread["initial_draft_body"],
+            attach_resume=self.settings.attach_resume_on_first_email,
+        )
+        if not result.ok:
+            self.repo.update_thread(thread["id"], {"status": "pending_approval"})
+            return (
+                f"Could not send to {thread['company_name']} "
+                f"({thread['recipient_email']}): {result.error}"
+            )
+
+        first_delay = self.settings.followup_days_list[0]
+        self.repo.update_thread(
+            thread["id"],
+            {
+                "status": "sent",
+                "gmail_thread_id": result.gmail_thread_id,
+                "last_message_id": result.gmail_message_id,
+                "sent_at": utc_now_iso(),
+                "next_followup_at": compute_next_followup_at(first_delay),
+            },
+        )
+        self.repo.log_email(
+            thread_id=thread["id"],
+            direction="outbound",
+            kind="initial",
+            subject=thread["subject"],
+            body_preview=thread["initial_draft_body"],
+            gmail_message_id=result.gmail_message_id,
+        )
+        self.repo.increment_daily_usage(first_emails=1)
+        new_remaining = self._remaining_slots()
+        mode_tag = " [DRY-RUN]" if result.dry_run else ""
+        return (
+            f"Sent{mode_tag} to *{thread['company_name']}* ({thread['recipient_email']}).\n"
+            f"Auto follow-up scheduled in {first_delay} days. "
+            f"Slots left today: {new_remaining}/{self.settings.daily_first_email_cap}."
+        )
+
+    async def handle_button(self, from_phone: str, button_id: str) -> str:
+        if ":" not in button_id:
+            msg = "Unknown button action."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        action, thread_id = button_id.split(":", 1)
+        thread = self.repo.get_thread(thread_id)
+        if not thread:
+            msg = "Draft not found (it may have been removed)."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if action == "send":
+            if self.repo.get_bot_state(EDIT_STATE_KEY) == thread_id:
+                self.repo.set_bot_state(EDIT_STATE_KEY, None)
+            msg = self._approve_and_send(thread)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if action == "edit":
+            self.repo.update_thread(thread_id, {"status": "editing"})
+            self.repo.set_bot_state(EDIT_STATE_KEY, thread_id)
+            msg = (
+                f"Reply with the updated email body for *{thread['company_name']}* "
+                f"(or reply *cancel* to exit edit mode)."
+            )
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if action == "skip":
+            if self.repo.get_bot_state(EDIT_STATE_KEY) == thread_id:
+                self.repo.set_bot_state(EDIT_STATE_KEY, None)
+            self.repo.update_thread(thread_id, {"status": "skipped"})
+            msg = f"Skipped *{thread['company_name']}*."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        msg = f"Unsupported button action: {action}"
+        await self.whatsapp.send_text(from_phone, msg)
+        return msg
+
+    async def handle_text(self, from_phone: str, text: str) -> str:
+        raw = text.strip()
+        lower = raw.lower()
+
+        # Check if user is in active edit mode for a draft
+        editing_id = self.repo.get_bot_state(EDIT_STATE_KEY)
+        if editing_id:
+            if lower == "cancel":
+                self.repo.set_bot_state(EDIT_STATE_KEY, None)
+                self.repo.update_thread(editing_id, {"status": "pending_approval"})
+                msg = "Edit cancelled. Draft is still pending approval."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+
+            thread = self.repo.get_thread(editing_id)
+            self.repo.set_bot_state(EDIT_STATE_KEY, None)
+            if thread:
+                updated = self.repo.update_thread(
+                    editing_id,
+                    {"initial_draft_body": raw, "status": "pending_approval"},
+                )
+                await self.whatsapp.send_draft_preview(
+                    to_phone=from_phone,
+                    thread_id=updated["id"],
+                    company_name=updated["company_name"],
+                    role_title=updated["role_title"],
+                    recipient_email=updated["recipient_email"],
+                    subject=updated["subject"],
+                    body=updated["initial_draft_body"],
+                    remaining_slots=self._remaining_slots(),
+                )
+                return f"Updated draft for {updated['company_name']}."
+
+        if lower == "send all":
+            pending = self.repo.list_threads(status="pending_approval", limit=50)
+            if not pending:
+                msg = "No pending drafts waiting for approval."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+
+            sent_names: List[str] = []
+            held_names: List[str] = []
+            errors: List[str] = []
+            for thread in pending:
+                usage = self.repo.get_daily_usage()
+                if usage["paused"]:
+                    msg = "Outreach is paused. Reply *resume* first."
+                    await self.whatsapp.send_text(from_phone, msg)
+                    return msg
+                if self._remaining_slots() <= 0:
+                    held_names.append(thread["company_name"])
+                    continue
+                reply = self._approve_and_send(thread)
+                if reply.startswith("Sent"):
+                    sent_names.append(thread["company_name"])
+                else:
+                    errors.append(reply)
+
+            parts: List[str] = []
+            if sent_names:
+                parts.append(f"All {len(sent_names)} sent: {', '.join(sent_names)}.")
+            if held_names:
+                parts.append(
+                    f"Queued for tomorrow (daily cap hit): {', '.join(held_names)}."
+                )
+            if errors:
+                parts.append("Errors:\n" + "\n".join(errors))
+            parts.append(
+                f"Slots left today: {self._remaining_slots()}/{self.settings.daily_first_email_cap}."
+            )
+            msg = "\n".join(parts)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower.startswith("hold "):
+            target = raw[5:].strip().lower()
+            pending = self.repo.list_threads(status="pending_approval", limit=50)
+            matched = [t for t in pending if target in t["company_name"].lower()]
+            if not matched:
+                msg = f"No pending draft found matching *{raw[5:].strip()}*."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+            for t in matched:
+                self.repo.update_thread(t["id"], {"status": "held"})
+            names = ", ".join(t["company_name"] for t in matched)
+            msg = f"Held: {names}. (Excluded from *send all*.)"
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower == "slots":
+            usage = self.repo.get_daily_usage()
+            msg = (
+                f"First emails today: {usage['first_emails_sent']}/{self.settings.daily_first_email_cap} "
+                f"({self._remaining_slots()} left)\n"
+                f"Auto follow-ups today: {usage['followups_sent']}/{self.settings.daily_followup_cap}\n"
+                f"Status: {'PAUSED' if usage['paused'] else 'ACTIVE'}"
+            )
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower == "stats":
+            stats = self.repo.get_stats()
+            by_status = stats.get("by_status", {})
+            lines = [f"Total outreach threads: {stats.get('total_threads', 0)}"]
+            for status_key in sorted(by_status.keys()):
+                lines.append(f"- {status_key}: {by_status[status_key]}")
+            msg = "\n".join(lines)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower == "pause":
+            self.repo.set_paused(True)
+            msg = "Outreach paused. No initial emails or follow-ups will be sent until you reply *resume*."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower == "resume":
+            self.repo.set_paused(False)
+            msg = "Outreach resumed."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        # --- Direct natural actions right from Telegram/WhatsApp ---
+        wants_discover = any(
+            kw in lower
+            for kw in (
+                "find more",
+                "more companies",
+                "new companies",
+                "search jobs",
+                "find jobs",
+                "get companies",
+                "companies option",
+                "discover",
+                "find referrals",
+            )
+        ) or bool(re.match(r"^(find|more|companies|search)(\s+\d+)?$", lower))
+
+        if wants_discover:
+            num_match = re.search(r"\b([1-9]|10)\b", lower)
+            count = int(num_match.group(1)) if num_match else 3
+            await self.whatsapp.send_text(
+                from_phone,
+                f"Searching for up to {count} fresh 0-3 year verified leads across all 6 sources...",
+            )
+            from app.scheduler import run_discovery_pipeline
+
+            res = await run_discovery_pipeline(
+                settings=self.settings,
+                repo=self.repo,
+                messenger=self.whatsapp,
+                target_chat=from_phone,
+                max_drafts=count,
+            )
+            if res["drafted"]:
+                msg = (
+                    f"Done! Found {res['discovered']} postings, scored {res['scored']}, "
+                    f"sent {len(res['drafted'])} draft card(s) above: {', '.join(res['drafted'])}.\n"
+                    f"Reply `send all` to approve, or tap Send / Edit / Skip on each."
+                )
+            else:
+                sk = res.get("skipped") or {}
+                msg = (
+                    f"Checked {res['discovered']} postings (scored {res['scored']}, "
+                    f"qualified {res.get('candidates', 0)}):\n"
+                    f"- No email found: {sk.get('no_email', 0)}\n"
+                    f"- Pattern-only skipped: {sk.get('pattern_only', 0)}\n"
+                    f"- Duplicate email: {sk.get('duplicate_email', 0)}\n"
+                    f"- Company cap: {sk.get('company_cap', 0)}\n"
+                    "Try `find 5` again to score the next batch in your queue!"
+                )
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if any(kw in lower for kw in ("check inbox", "inbox", "replies", "any reply")):
+            await self.whatsapp.send_text(from_phone, "Checking your Gmail inbox for replies and bounces...")
+            monitor = InboxMonitor(settings=self.settings, repo=self.repo, gmail=self.gmail)
+            sync_res = await monitor.sync_once(messenger=self.whatsapp, target_chat=from_phone)
+            if sync_res.updated:
+                msg = f"Checked {sync_res.checked} thread(s). Updates: {', '.join(sync_res.updated)}"
+            else:
+                msg = f"Checked {sync_res.checked} sent thread(s) — no new replies or bounces yet."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower in ("pending", "queue", "drafts"):
+            pending = self.repo.list_threads(status="pending_approval", limit=20)
+            if not pending:
+                msg = "No pending drafts waiting right now. Send `find` to discover fresh companies!"
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+            lines = [f"{len(pending)} pending draft(s):"]
+            for t in pending:
+                lines.append(f"- {t['company_name']} — {t['role_title']} ({t['recipient_email']})")
+            lines.append(
+                "\nReply `send all` to approve, `hold <company>` to exclude, "
+                "`delete <company/email>` to remove, or `delete all` to clear unsent drafts."
+            )
+            msg = "\n".join(lines)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        # Clear all unsent drafts (never deletes sent/replied/interview threads!)
+        if any(
+            phrase in lower
+            for phrase in ("delete all", "delete them all", "clear pending", "clear all", "clear drafts")
+        ):
+            unsent = (
+                self.repo.list_threads(status="pending_approval", limit=100)
+                + self.repo.list_threads(status="editing", limit=50)
+                + self.repo.list_threads(status="held", limit=50)
+            )
+            deleted = 0
+            for t in unsent:
+                if self.repo.delete_thread(t["id"]):
+                    deleted += 1
+            self.repo.set_bot_state(EDIT_STATE_KEY, None)
+            msg = (
+                f"Deleted {deleted} unsent draft(s) from Supabase. "
+                "(Your sent/replied history is untouched.)"
+            )
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        # Delete matching unsent drafts by company name or email
+        if lower.startswith("delete "):
+            target = raw[7:].strip().lower()
+            if not target:
+                msg = "Specify a company or email, e.g. `delete razorpay` or `delete all`."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+            unsent = (
+                self.repo.list_threads(status="pending_approval", limit=100)
+                + self.repo.list_threads(status="editing", limit=50)
+                + self.repo.list_threads(status="held", limit=50)
+            )
+            matched = [
+                t
+                for t in unsent
+                if target in t["company_name"].lower()
+                or target in t["recipient_email"].lower()
+            ]
+            if not matched:
+                msg = f"No unsent draft found matching `{raw[7:].strip()}`."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
+            deleted = 0
+            for t in matched:
+                if self.repo.delete_thread(t["id"]):
+                    deleted += 1
+            msg = f"Deleted {deleted} unsent draft(s) matching `{raw[7:].strip()}`."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower in ("help", "commands", "/help"):
+            msg = (
+                "FlowDoor AI Commands\n"
+                "- `find` or `more companies` — discover fresh 0-3 yr verified leads & send cards\n"
+                "- `find 5` — fetch up to 5 new draft cards\n"
+                "- `pending` — list drafts waiting for approval\n"
+                "- `send all` — approve all pending drafts up to today's cap\n"
+                "- `hold <company>` — exclude a draft from `send all`\n"
+                "- `inbox` — scan Gmail for replies, interviews & bounces\n"
+                "- `slots` — check today's remaining email slots\n"
+                "- `stats` — view outreach pipeline counts\n"
+                "- `pause` / `resume` — kill switch for sending"
+            )
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        # Conversational AI fallback using live pipeline context
+        if self.settings.llm_configured:
+            try:
+                usage = self.repo.get_daily_usage()
+                stats = self.repo.get_stats()
+                llm = LLMService(self.settings)
+                context = (
+                    f"Slots used today: {usage['first_emails_sent']}/{self.settings.daily_first_email_cap} first emails, "
+                    f"{usage['followups_sent']}/{self.settings.daily_followup_cap} follow-ups. "
+                    f"Paused: {usage['paused']}. "
+                    f"Pipeline counts: {stats.get('by_status', {})}."
+                )
+                reply = await llm.complete(
+                    system_prompt=(
+                        "You are FlowDoor AI, Aniket's concise Telegram job-outreach assistant. "
+                        "Answer naturally in 1-4 short lines using the live pipeline context. "
+                        "Mention exact commands he can send when helpful: "
+                        "`find` / `more companies`, `pending`, `send all`, `hold <company>`, "
+                        "`inbox`, `slots`, `stats`, `pause`, `resume`."
+                    ),
+                    user_prompt=f"Live status: {context}\n\nUser message: {raw}",
+                    temperature=0.3,
+                    max_tokens=200,
+                )
+                await self.whatsapp.send_text(from_phone, reply)
+                return reply
+            except Exception as exc:
+                logger.warning("Conversational fallback LLM failed: %s", exc)
+
+        msg = (
+            "FlowDoor AI Commands\n"
+            "- `find` or `more companies` — discover fresh 0-3 yr verified leads & send cards\n"
+            "- `pending` — list drafts waiting for approval\n"
+            "- `send all` — approve all pending drafts up to today's cap\n"
+            "- `hold <company>` — exclude a pending draft from `send all`\n"
+            "- `inbox` — scan Gmail for replies, interviews & bounces\n"
+            "- `slots` / `stats` / `pause` / `resume`"
+        )
+        await self.whatsapp.send_text(from_phone, msg)
+        return msg
