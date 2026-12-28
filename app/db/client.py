@@ -152,6 +152,9 @@ class InMemoryRepository(BaseRepository):
             "post_text": data.get("post_text"),
             "dedupe_key": key,
             "match_score": int(data.get("match_score", 0)),
+            "match_reason": data.get("match_reason"),
+            "application_status": "saved",
+            "application_updated_at": None,
             "status": data.get("status", "new"),
             "created_at": utc_now_iso(),
         }

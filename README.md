@@ -2,6 +2,12 @@
 
 WhatsApp-controlled job outreach & referral automation agent (Python + FastAPI + Composio Gmail + Meta WhatsApp Cloud API + Supabase).
 
+## Job search on Telegram
+
+Send `find` to discover and score opportunities and prepare available outreach drafts. Send `jobs` for the top matching job links, including jobs where no email was found. Open the listing and apply yourself; the bot does not submit applications. Use the displayed ID with `applied <id>`, `interview <id>`, `rejected <id>`, `offer <id>`, `skip job <id>`, or `saved <id>`. Send `applications` to see tracked progress. Outreach drafts still require approval with Send / Edit / Skip.
+
+For an existing Supabase database, rerun `app/db/schema.sql` to add the application tracking columns. Without Supabase, data is held in memory and is lost on restart. Configure a real profile and Serper or ATS boards in `data/profile.yaml`; search results and scores are leads, so check the job listing and fit yourself.
+
 ## Phase 1 & 2 (Included Now)
 - FastAPI backend with `/health` and Meta WhatsApp Cloud API webhook (`/webhooks/whatsapp`)
 - Interactive **Send / Edit / Skip** draft approval cards

@@ -72,6 +72,7 @@ async def run_discovery_pipeline(
                     {
                         "match_score": score_info["match_score"],
                         "company_size": score_info["company_size"],
+                        "match_reason": score_info.get("reason"),
                     },
                 )
                 scored_count += 1
@@ -280,6 +281,16 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         pending = db.list_threads(status="pending_approval", limit=cfg.max_drafts_per_run)
         usage = db.get_daily_usage()
         remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
+
+        jobs = [o for o in db.list_opportunities(min_score=cfg.min_match_score, limit=100)
+                if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")
+                and o.get("application_status", "saved") == "saved"][:5]
+        if jobs:
+            lines = ["Today's job shortlist (check each listing before applying):"]
+            for job in jobs:
+                lines.append(f"\n{job['id'][:8]} | {job['company_name']} | {job['role_title']} ({job['match_score']}/100)\n{(job.get('match_reason') or 'Review the listing for fit.')[:140]}\n{job['job_url']}")
+            lines.append("\nSend `jobs` for more; use `applied <id>` after applying.")
+            await messenger.send_text(target_chat, "\n".join(lines))
 
         if not pending:
             await messenger.send_text(

@@ -29,6 +29,11 @@ create table if not exists opportunities (
 create index if not exists idx_opportunities_status_score
     on opportunities (status, match_score desc);
 
+-- Also applies to existing installations when this schema is run again.
+alter table opportunities add column if not exists application_status text not null default 'saved';
+alter table opportunities add column if not exists application_updated_at timestamptz;
+alter table opportunities add column if not exists match_reason text;
+
 -- 2. Enriched contacts for opportunities
 create table if not exists contacts (
     id uuid primary key default gen_random_uuid(),

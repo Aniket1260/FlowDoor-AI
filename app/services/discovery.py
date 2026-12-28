@@ -268,7 +268,7 @@ class DiscoveryService:
                                 "company_name": company,
                                 "company_size": default_size,
                                 "role_title": title[:140],
-                                "location": locations[0] if locations else None,
+                                "location": None,
                                 "job_url": link,
                                 "post_text": f"{title}\n{snippet}",
                                 "dedupe_key": make_dedupe_key(company, title, link),

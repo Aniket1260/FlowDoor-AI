@@ -186,6 +186,40 @@ class WhatsAppCommandHandler:
                 )
                 return f"Updated draft for {updated['company_name']}."
 
+        # Application tracking is independent of outreach status: a job remains
+        # useful even when no contact email was found.
+        if lower in ("jobs", "shortlist", "applications"):
+            rows = self.repo.list_opportunities(limit=500)
+            rows = [o for o in rows if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")]
+            if lower == "applications":
+                rows = [o for o in rows if o.get("application_status", "saved") != "saved"]
+            else:
+                rows = [o for o in rows if o.get("application_status", "saved") == "saved" and o.get("match_score", 0) >= self.settings.min_match_score]
+            if not rows:
+                msg = "No matching jobs yet. Send `find` to search." if lower != "applications" else "No tracked applications yet. Use `applied <job id>` after applying."
+            else:
+                lines = ["Applications:" if lower == "applications" else "Job shortlist (check the listing before applying):"]
+                for o in rows[:10]:
+                    lines.append(f"\n{o['id'][:8]} | {o['company_name']} | {o['role_title']}\nScore: {o.get('match_score', 0)}/100 | {o.get('application_status', 'saved')}\n{(o.get('match_reason') or 'Review the listing for fit.')[:180]}\n{o['job_url']}")
+                lines.append("\nUse `applied <id>`, `interview <id>`, `rejected <id>`, `offer <id>`, or `skip job <id>`.")
+                msg = "\n".join(lines)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        application_command = re.fullmatch(r"(applied|interview|rejected|offer|saved|skip job)\s+([a-fA-F0-9-]{4,36})", raw, re.IGNORECASE)
+        if application_command:
+            action, identifier = application_command.groups()
+            matches = [o for o in self.repo.list_opportunities(limit=500) if o['id'].lower().startswith(identifier.lower())]
+            if len(matches) != 1:
+                msg = "Job ID not found or ambiguous. Send `jobs` or `applications` and use the displayed ID."
+            else:
+                status = "skipped" if action.lower() == "skip job" else action.lower()
+                job = matches[0]
+                self.repo.update_opportunity(job['id'], {"application_status": status, "application_updated_at": utc_now_iso()})
+                msg = f"Marked {job['company_name']} - {job['role_title']} as {status}."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
         if lower == "send all":
             pending = self.repo.list_threads(status="pending_approval", limit=50)
             if not pending:
@@ -325,6 +359,7 @@ class WhatsAppCommandHandler:
                     "Try `find 5` again to score the next batch in your queue!"
                 )
             await self.whatsapp.send_text(from_phone, msg)
+            await self.whatsapp.send_text(from_phone, "Send `jobs` to see matching job links, including roles without a contact email.")
             return msg
 
         if any(kw in lower for kw in ("check inbox", "inbox", "replies", "any reply")):
@@ -410,6 +445,10 @@ class WhatsAppCommandHandler:
         if lower in ("help", "commands", "/help"):
             msg = (
                 "FlowDoor AI Commands\n"
+                "- `jobs` - ranked job links and match reasons\n"
+                "- `applied <id>` / `interview <id>` / `rejected <id>` / `offer <id>` - track progress\n"
+                "- `skip job <id>` / `saved <id>` - update shortlist\n"
+                "- `applications` - view tracked applications\n"
                 "- `find` or `more companies` — discover fresh 0-3 yr verified leads & send cards\n"
                 "- `find 5` — fetch up to 5 new draft cards\n"
                 "- `pending` — list drafts waiting for approval\n"
