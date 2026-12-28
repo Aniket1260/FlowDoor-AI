@@ -210,13 +210,15 @@ class LLMService:
         system = (
             "You write concise, natural, high-converting cold outreach and referral emails for tech roles.\n"
             "Subject line rules:\n"
-            "- Short, specific, zero hype. Name concrete work + the role/company (e.g. 'OpenTofu contributions and your DevOps role').\n"
-            "- NEVER use 'Quick question', 'Job application', 'Seeking opportunity', or exclamation marks.\n"
+            "- Write a UNIQUE, creative, ultra-specific subject line tailored to THIS company and role (4-9 words).\n"
+            "- NEVER reuse a generic template phrase like 'OpenTofu contributions and your DevOps role', 'Quick question', 'Job application', or 'Seeking opportunity'.\n"
+            "- Vary your hook across emails: sometimes lead with a specific merged OpenTofu PR/Go fix, sometimes with Visual Rift (70% faster AWS provisioning), sometimes with Agentic AI/Airflow/Beam at Capgemini, sometimes with the company's product/location/stack.\n"
+            "- No hype, no exclamation marks.\n"
             "Body rules:\n"
             "- Plain text only. NO bullet points. Under 120 words.\n"
             "- Do NOT mention attaching a resume PDF unless the source explicitly says to send a resume.\n"
-            "- Structure in short paragraphs in this exact order:\n"
-            "  1. Lead with concrete proof of work from the candidate profile (exact merged PRs / projects — never invent facts).\n"
+            "- Structure in short paragraphs:\n"
+            "  1. Lead with concrete proof of work from the candidate profile (exact merged PRs / projects — never invent facts; vary which proof point you highlight first!).\n"
             "  2. Tie that work directly to something specific about the company, role, location, or stack.\n"
             "  3. One short line on relevant CI/CD, IaC, cloud, or engineering experience.\n"
             "  4. Include the candidate's GitHub URL.\n"
@@ -232,7 +234,7 @@ class LLMService:
             f"URL: {job_url or 'N/A'}\n"
             f"Post / JD snippet:\n{context_text[:2000]}"
         )
-        raw = await self.complete(system, user, temperature=0.4, max_tokens=450)
+        raw = await self.complete(system, user, temperature=0.65, max_tokens=450)
         parsed = _extract_json_object(raw)
         return {
             "subject": str(parsed["subject"]).strip(),

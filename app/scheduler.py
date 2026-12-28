@@ -51,10 +51,10 @@ async def run_discovery_pipeline(
         row = db.upsert_opportunity(item)
         saved.append(row)
 
-    # Score newly discovered opportunities (cap at 8 per run for Gemini's 15 RPM free tier)
+    # Score newly discovered opportunities (Groq auto-fallback lets us score larger batches)
     scored_count = 0
-    for opp in db.list_opportunities(status="new", min_score=0, limit=50):
-        if scored_count >= 8:
+    for opp in db.list_opportunities(status="new", min_score=0, limit=100):
+        if scored_count >= 35:
             break
         if cfg.llm_configured:
             if opp.get("match_score", 0) > 0:
@@ -92,7 +92,7 @@ async def run_discovery_pipeline(
     remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
 
     candidates = db.list_opportunities(
-        status="new", min_score=cfg.min_match_score, limit=max(25, draft_limit * 5)
+        status="new", min_score=cfg.min_match_score, limit=max(60, draft_limit * 4)
     )
     for opp in candidates:
         if len(drafted) >= draft_limit:

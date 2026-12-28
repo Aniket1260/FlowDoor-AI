@@ -292,11 +292,11 @@ class WhatsAppCommandHandler:
         ) or bool(re.match(r"^(find|more|companies|search)(\s+\d+)?$", lower))
 
         if wants_discover:
-            num_match = re.search(r"\b([1-9]|10)\b", lower)
-            count = int(num_match.group(1)) if num_match else 3
+            num_match = re.search(r"\b([1-9]|[12][0-9]|30)\b", lower)
+            count = int(num_match.group(1)) if num_match else self.settings.max_drafts_per_run
             await self.whatsapp.send_text(
                 from_phone,
-                f"Searching for up to {count} fresh 0-3 year verified leads across all 6 sources...",
+                f"Searching for up to {count} fresh 0-3 year verified leads across all 6 sources + 10 ATS platforms...",
             )
             from app.scheduler import run_discovery_pipeline
 

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     dry_run: bool = True
 
     # Daily outreach safeguards
-    daily_first_email_cap: int = 12
+    daily_first_email_cap: int = 20
     daily_followup_cap: int = 25
     followup_delay_days: str = "3,7"
     attach_resume_on_first_email: bool = False
@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     discovery_interval_hours: int = 6
     followup_interval_hours: int = 2
     min_match_score: int = 50
-    max_drafts_per_run: int = 5
+    max_drafts_per_run: int = 20
     require_verified_email: bool = True
     max_contacts_startup: int = 1
     max_contacts_mid_large: int = 5
