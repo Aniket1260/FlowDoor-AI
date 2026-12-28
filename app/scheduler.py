@@ -33,6 +33,7 @@ async def run_discovery_pipeline(
     messenger: Any = None,
     target_chat: Optional[str] = None,
     max_drafts: Optional[int] = None,
+    send_notifications: bool = True,
 ) -> Dict[str, Any]:
     """End-to-end Phase 4 sweep: discover -> dedupe -> score -> enrich -> draft -> notify."""
     cfg = settings or get_settings()
@@ -219,16 +220,17 @@ async def run_discovery_pipeline(
         )
         db.update_opportunity(opp["id"], {"status": "queued"})
 
-        await messenger.send_draft_preview(
-            to_phone=target_chat,
-            thread_id=thread["id"],
-            company_name=opp["company_name"],
-            role_title=opp["role_title"],
-            recipient_email=contact_info["email"],
-            subject=draft["subject"],
-            body=draft["body"],
-            remaining_slots=remaining_slots,
-        )
+        if send_notifications:
+            await messenger.send_draft_preview(
+                to_phone=target_chat,
+                thread_id=thread["id"],
+                company_name=opp["company_name"],
+                role_title=opp["role_title"],
+                recipient_email=contact_info["email"],
+                subject=draft["subject"],
+                body=draft["body"],
+                remaining_slots=remaining_slots,
+            )
         drafted.append(f"{opp['company_name']} ({contact_info['email_source']})")
 
     return {
@@ -252,26 +254,46 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=cfg.timezone)
 
     async def _job_discover():
-        logger.info("Running nightly 12:00 AM discovery pipeline...")
-        res = await run_discovery_pipeline(settings=cfg)
-        logger.info("Discovery pipeline done: %s", res)
+        # Run silently at 12:00 AM IST — save drafts to Supabase without buzzing Telegram.
+        # Cards are delivered together at 6:00 AM IST by _job_morning_delivery.
+        logger.info("Running nightly 12:00 AM discovery pipeline (silent)...")
+        res = await run_discovery_pipeline(settings=cfg, send_notifications=False)
+        logger.info("Nightly discovery pipeline done (queued for 6 AM): %s", res)
+
+    async def _job_morning_delivery():
+        logger.info("Delivering 6:00 AM IST morning draft cards to Telegram...")
+        db = get_repository(cfg)
         messenger, target_chat = _get_messenger(cfg)
-        if res.get("drafted"):
-            msg = (
-                f"Nightly Discovery Complete!\n"
-                f"Found {res['discovered']} postings, scored {res['scored']}, "
-                f"sent {len(res['drafted'])} draft card(s) above: {', '.join(res['drafted'])}.\n"
-                "Reply `send all` to approve them or tap Send / Edit / Skip on each."
+        pending = db.list_threads(status="pending_approval", limit=cfg.max_drafts_per_run)
+        usage = db.get_daily_usage()
+        remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
+
+        if not pending:
+            await messenger.send_text(
+                target_chat,
+                "Good morning! No new verified drafts are queued from last night's sweep. "
+                "Send `find` anytime to run a fresh search.",
             )
-        else:
-            sk = res.get("skipped") or {}
-            msg = (
-                f"Nightly Discovery Complete!\n"
-                f"Checked {res['discovered']} postings (scored {res['scored']}). "
-                f"No fresh verified cards today (no_email={sk.get('no_email', 0)}, "
-                f"pattern_only={sk.get('pattern_only', 0)}, dup={sk.get('duplicate_email', 0)})."
+            return
+
+        for thread in pending:
+            await messenger.send_draft_preview(
+                to_phone=target_chat,
+                thread_id=thread["id"],
+                company_name=thread["company_name"],
+                role_title=thread["role_title"],
+                recipient_email=thread["recipient_email"],
+                subject=thread["subject"],
+                body=thread["initial_draft_body"],
+                remaining_slots=remaining_slots,
             )
-        await messenger.send_text(target_chat, msg)
+
+        await messenger.send_text(
+            target_chat,
+            f"Good morning! {len(pending)} ready draft(s) from last night's 12:00 AM sweep are above.\n"
+            f"Slots left today: {remaining_slots}/{cfg.daily_first_email_cap}.\n"
+            "Reply `send all` to approve them, `hold <company>` to exclude one, or tap Send / Edit / Skip on each.",
+        )
 
     async def _job_followups():
         logger.info("Running scheduled zero-tap follow-up worker...")
@@ -299,6 +321,14 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         hour=cfg.discovery_cron_hour,
         minute=cfg.discovery_cron_minute,
         id="flowdoor_discovery",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _job_morning_delivery,
+        "cron",
+        hour=cfg.morning_digest_hour,
+        minute=cfg.morning_digest_minute,
+        id="flowdoor_morning_delivery",
         replace_existing=True,
     )
     scheduler.add_job(

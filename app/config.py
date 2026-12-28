@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = False
     discovery_cron_hour: int = 0
     discovery_cron_minute: int = 0
+    morning_digest_hour: int = 6
+    morning_digest_minute: int = 0
     discovery_interval_hours: int = 6
     followup_interval_hours: int = 2
     min_match_score: int = 50
