@@ -8,6 +8,14 @@ Send `find` to discover and score opportunities and prepare available outreach d
 
 For an existing Supabase database, rerun `app/db/schema.sql` to add the application tracking columns. Without Supabase, data is held in memory and is lost on restart. Configure a real profile and Serper or ATS boards in `data/profile.yaml`; search results and scores are leads, so check the job listing and fit yourself.
 
+Additional Telegram commands:
+
+- `today` and `weekly` show a daily action list and the last seven days of recorded outcomes. Application counts reflect the most recent status change, not a full event history. Scheduled summaries require `SCHEDULER_ENABLED=true`.
+- `add job https://... | Company | Role | optional job description` saves a link. Include the job description for more useful AI assistance; pages are not automatically fetched.
+- `fit <id>`, `resume <id>`, and `referral <id>` use your profile and saved job text. Add `| additional job or recipient details` to supply context. Resumes arrive as editable text files on Telegram; review them before use. Referral messages are drafts and are not sent to a contact.
+- `filters` shows preferences. Set `filter roles DevOps Engineer, Cloud Engineer`, `filter locations Pune, Remote`, `filter experience 1-2 years`, `filter remote on`, or `filter exclude Company A, Company B`. `filter reset` restores profile defaults. These affect future searches; experience changes search terms and AI context, while the current early-career prefilter still excludes senior and high-experience roles.
+- `boards` lists configured company feeds. Use `board add greenhouse stripe`, or the corresponding `lever`, `ashby`, or `smartrecruiters` company slug, and `board remove <type> <slug>` to remove it. These feeds are queried on the next discovery run; availability depends on the company. Serper also searches indexed Workday, Workable, iCIMS, Jobvite and other pages.
+
 ## Phase 1 & 2 (Included Now)
 - FastAPI backend with `/health` and Meta WhatsApp Cloud API webhook (`/webhooks/whatsapp`)
 - Interactive **Send / Edit / Skip** draft approval cards

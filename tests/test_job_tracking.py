@@ -31,3 +31,39 @@ def test_job_shortlist_and_application_tracking():
         assert "Acme" in await handler.handle_text("1", "jobs")
 
     asyncio.run(run())
+
+
+def test_manual_jobs_filters_boards_and_job_help(monkeypatch):
+    from app.services.job_search import get_profile
+    from app.services.llm import LLMService
+
+    async def fake_complete(self, system_prompt, user_prompt, **kwargs):
+        assert "Example role" in user_prompt
+        assert "never invent" in system_prompt.lower()
+        return "Tailored resume content"
+
+    monkeypatch.setattr(LLMService, "complete", fake_complete)
+    repo = InMemoryRepository()
+    messenger = Messenger()
+    cfg = Settings(_env_file=None, llm_api_key="test-key")
+    # Avoid a scoring call; enable the model only for resume generation below.
+    cfg.llm_api_key = ""
+    handler = WhatsAppCommandHandler(settings=cfg, repo=repo, whatsapp=messenger, gmail=object())
+
+    async def run():
+        await handler.handle_text("1", "add job https://example.org/jobs/1 | Example | Example role | Python role")
+        job = repo.list_opportunities()[0]
+        assert "Example" in await handler.handle_text("1", "jobs")
+        await handler.handle_text("1", "filter roles Cloud Engineer, Backend Engineer")
+        await handler.handle_text("1", "filter remote on")
+        await handler.handle_text("1", "board add smartrecruiters Example")
+        profile = get_profile(cfg, repo)
+        assert profile["targeting"]["roles"] == ["Cloud Engineer", "Backend Engineer"]
+        assert profile["targeting"]["remote_only"] is True
+        assert profile["target_ats_boards"]["smartrecruiters"] == ["Example"]
+        cfg.llm_api_key = "test-key"
+        assert "Tailored resume content" in await handler.handle_text("1", f"resume {job['id'][:8]}")
+        assert "saved jobs" in await handler.handle_text("1", "today")
+        assert "Last 7 days" in await handler.handle_text("1", "weekly")
+
+    asyncio.run(run())

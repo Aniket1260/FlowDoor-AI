@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import json
 import re
+from urllib.parse import urlparse
 from typing import Dict, List, Optional
 
 from app.config import Settings, get_settings
@@ -15,6 +17,8 @@ from app.services.gmail_composio import ComposioGmailService
 from app.services.inbox_monitor import InboxMonitor
 from app.services.llm import LLMService
 from app.services.whatsapp import WhatsAppService
+from app.services.job_search import FILTER_KEY, digest, get_profile, job_help, weekly_summary
+from app.services.discovery import make_dedupe_key
 
 logger = logging.getLogger(__name__)
 
@@ -188,13 +192,110 @@ class WhatsAppCommandHandler:
 
         # Application tracking is independent of outreach status: a job remains
         # useful even when no contact email was found.
+        if lower in ("today", "weekly"):
+            msg = digest(self.repo) if lower == "today" else weekly_summary(self.repo)
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower.startswith("board ") or lower == "boards":
+            profile = get_profile(self.settings, self.repo)
+            boards = profile.get("target_ats_boards") or {}
+            if lower.startswith("board "):
+                match = re.fullmatch(r"board\s+(add|remove)\s+(greenhouse|lever|ashby|smartrecruiters)\s+([A-Za-z0-9_-]+)", raw, re.IGNORECASE)
+                if not match:
+                    msg = "Use `board add greenhouse|lever|ashby|smartrecruiters <company-slug>` or `board remove <type> <slug>`."
+                    await self.whatsapp.send_text(from_phone, msg)
+                    return msg
+                action, board_type, slug = match.groups()
+                board_type = board_type.lower()
+                current = list(boards.get(board_type) or [])
+                current = [item for item in current if item.lower() != slug.lower()]
+                if action.lower() == "add":
+                    current.append(slug)
+                boards[board_type] = current
+                self.repo.set_bot_state("job_search_boards", json.dumps(boards))
+            msg = "Configured company boards: " + json.dumps(boards) + "\nUse `board add <type> <company-slug>` to search a board on the next `find`."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower.startswith("add job "):
+            parts = [p.strip() for p in raw[8:].split("|", 3)]
+            if len(parts) < 3 or not all(parts[:3]) or urlparse(parts[0]).scheme not in ("http", "https") or not urlparse(parts[0]).hostname:
+                msg = "Use: add job <https://job-url> | <company> | <role> | <optional job description>"
+            else:
+                url, company, role = parts[:3]
+                job = self.repo.upsert_opportunity({"source": "career_page", "company_name": company, "role_title": role, "job_url": url, "post_text": parts[3] if len(parts) > 3 else "", "dedupe_key": make_dedupe_key(company, role, url)})
+                if not job.get("match_score") and not job.get("match_reason"):
+                    self.repo.update_opportunity(job["id"], {"match_reason": "Manually saved"})
+                if self.settings.llm_configured and not job.get("match_score"):
+                    try:
+                        score = await LLMService(self.settings).score_opportunity(company_name=company, role_title=role, source="career_page", post_text=job.get("post_text") or "", profile=get_profile(self.settings, self.repo))
+                        self.repo.update_opportunity(job["id"], {"match_score": score["match_score"], "match_reason": score["reason"], "company_size": score["company_size"]})
+                    except Exception:
+                        logger.exception("Could not score manually added job")
+                msg = f"Saved {company} - {role}. Job ID: {job['id'][:8]}. Use `fit {job['id'][:8]}` or `resume {job['id'][:8]}`."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        if lower == "filters" or lower.startswith("filter "):
+            try:
+                filters = json.loads(self.repo.get_bot_state(FILTER_KEY) or "{}")
+            except (ValueError, TypeError):
+                filters = {}
+            if lower == "filter reset":
+                filters = {}
+                self.repo.set_bot_state(FILTER_KEY, "{}")
+            elif lower.startswith("filter "):
+                fields = {"roles": "roles", "locations": "preferred_locations", "experience": "experience_years", "exclude": "excluded_companies", "remote": "remote_only"}
+                match = re.fullmatch(r"filter\s+(roles|locations|experience|exclude|remote)\s+(.+)", raw, re.IGNORECASE)
+                if not match:
+                    msg = "Use filter roles/locations/exclude <comma-separated values>, filter experience <text>, filter remote on/off, or filter reset."
+                    await self.whatsapp.send_text(from_phone, msg)
+                    return msg
+                name, value = match.groups()
+                name = name.lower()
+                if name == "remote" and value.lower() not in ("on", "off"):
+                    msg = "Use `filter remote on` or `filter remote off`."
+                    await self.whatsapp.send_text(from_phone, msg)
+                    return msg
+                filters[fields[name]] = value.lower() == "on" if name == "remote" else ([v.strip() for v in value.split(",") if v.strip()] if name in ("roles", "locations", "exclude") else value.strip())
+                self.repo.set_bot_state(FILTER_KEY, json.dumps(filters))
+            msg = "Search preferences for future discovery: " + json.dumps(get_profile(self.settings, self.repo).get("targeting", {}), ensure_ascii=False) + "\nUse filter roles/locations/exclude <values>, filter experience <text>, filter remote on/off, or filter reset."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
+        job_action = re.fullmatch(r"(fit|resume|referral)\s+([a-fA-F0-9-]{4,36})(?:\s*\|\s*(.+))?", raw, re.IGNORECASE | re.DOTALL)
+        if job_action:
+            kind, identifier, extra = job_action.groups()
+            matches = [o for o in self.repo.list_opportunities(limit=500) if o['id'].lower().startswith(identifier.lower())]
+            if len(matches) != 1:
+                msg = "Job ID not found or ambiguous. Send `jobs` or `applications` to find it."
+            elif not self.settings.llm_configured:
+                msg = "Configure an LLM provider before generating job-specific help."
+            else:
+                job = dict(matches[0])
+                if extra:
+                    job["additional_context"] = extra[:6000]
+                try:
+                    result = await job_help(LLMService(self.settings), get_profile(self.settings, self.repo), job, kind.lower())
+                    if kind.lower() == "resume" and hasattr(self.whatsapp, "send_document_text"):
+                        await self.whatsapp.send_document_text(from_phone, f"resume-{job['id'][:8]}.txt", result)
+                        msg = "Tailored resume sent as a text file. Review every detail before using it."
+                    else:
+                        msg = result
+                except Exception:
+                    logger.exception("Could not prepare job-specific %s", kind)
+                    msg = "Could not generate this right now. Check the LLM connection and try again."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
+
         if lower in ("jobs", "shortlist", "applications"):
             rows = self.repo.list_opportunities(limit=500)
             rows = [o for o in rows if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")]
             if lower == "applications":
                 rows = [o for o in rows if o.get("application_status", "saved") != "saved"]
             else:
-                rows = [o for o in rows if o.get("application_status", "saved") == "saved" and o.get("match_score", 0) >= self.settings.min_match_score]
+                rows = [o for o in rows if o.get("application_status", "saved") == "saved" and (o.get("match_score", 0) >= self.settings.min_match_score or o.get("match_reason") == "Manually saved")]
             if not rows:
                 msg = "No matching jobs yet. Send `find` to search." if lower != "applications" else "No tracked applications yet. Use `applied <job id>` after applying."
             else:
@@ -469,6 +570,11 @@ class WhatsAppCommandHandler:
         if lower in ("help", "commands", "/help"):
             msg = (
                 "FlowDoor AI Commands\n"
+                "- `today` / `weekly` - daily action list and seven-day outcomes\n"
+                "- `add job <url> | <company> | <role> | <description>` - save a job\n"
+                "- `fit <id>` / `resume <id>` / `referral <id>` - job-specific assistance\n"
+                "- `filters` - view and change search preferences\n"
+                "- `boards` / `board add <type> <slug>` - manage company career feeds\n"
                 "- `jobs` - ranked job links and match reasons\n"
                 "- `applied <id>` / `interview <id>` / `rejected <id>` / `offer <id>` - track progress\n"
                 "- `skip job <id>` / `saved <id>` - update shortlist\n"

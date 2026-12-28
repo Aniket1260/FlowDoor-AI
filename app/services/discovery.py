@@ -216,6 +216,8 @@ class DiscoveryService:
         roles: List[str] = targeting.get("roles") or ["Software Engineer"]
         locations: List[str] = targeting.get("preferred_locations") or ["India", "Remote"]
         ats_boards = prof.get("target_ats_boards") or {}
+        if targeting.get("remote_only"):
+            locations = ["Remote"]
 
         results: List[Dict[str, Any]] = []
 
@@ -229,12 +231,13 @@ class DiscoveryService:
                 location_keywords=locations,
             )
         )
+        results.extend(await self.fetch_smartrecruiters(ats_boards.get("smartrecruiters") or [], roles, locations))
 
         # 2. Serper.dev Google index sweeps across all 6 channels
         if self.settings.serper_configured:
-            role_query = " OR ".join(f'"{r}"' for r in roles[:3])
+            role_query = " OR ".join(f'"{r}"' for r in roles)
             loc_query = " OR ".join(f'"{l}"' for l in locations[:5])
-            exp_terms = targeting.get("experience_keywords") or []
+            exp_terms = ([str(targeting["experience_years"])] if targeting.get("experience_years") else []) + (targeting.get("experience_keywords") or [])
             exp_query = (
                 " (" + " OR ".join(f'"{e}"' for e in exp_terms[:4]) + ")"
                 if exp_terms
@@ -327,7 +330,40 @@ class DiscoveryService:
         else:
             logger.info("SERPER_API_KEY not set — skipping Serper search discovery.")
 
+        excluded = {str(name).strip().lower() for name in targeting.get("excluded_companies", [])}
+        results = [item for item in results if item.get("company_name", "").strip().lower() not in excluded]
+        if targeting.get("remote_only"):
+            results = [item for item in results if "remote" in f"{item.get('location') or ''} {item.get('post_text') or ''}".lower()]
         return results
+
+    async def fetch_smartrecruiters(self, companies: List[str], role_keywords: List[str], location_keywords: List[str]) -> List[Dict[str, Any]]:
+        """Read configured company boards from SmartRecruiters' public postings feed."""
+        found: List[Dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for company in companies:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", company):
+                    continue
+                try:
+                    response = await client.get(f"https://api.smartrecruiters.com/v1/companies/{company}/postings", params={"limit": 100})
+                    response.raise_for_status()
+                    for job in response.json().get("content", []):
+                        title = str(job.get("name") or "")
+                        loc = job.get("location") or {}
+                        location = ", ".join(str(loc.get(k)) for k in ("city", "region", "country") if loc.get(k))
+                        if loc.get("remote"):
+                            location += " Remote"
+                        if not self._matches_keywords(title, role_keywords) or is_senior_or_high_exp(title):
+                            continue
+                        if location_keywords and location and not self._matches_keywords(location, location_keywords + ["india", "remote"]):
+                            continue
+                        job_id = str(job.get("id") or "")
+                        if not job_id:
+                            continue
+                        url = f"https://jobs.smartrecruiters.com/{company}/{job_id}"
+                        found.append({"source": "career_page", "company_name": company, "company_size": "mid", "role_title": title[:140], "location": location, "job_url": url, "post_text": f"{title} at {company} ({location})", "dedupe_key": make_dedupe_key(company, title, url)})
+                except Exception as exc:
+                    logger.warning("SmartRecruiters fetch failed for %s: %s", company, exc)
+        return found
 
     async def search_serper(self, query: str, num: int = 8) -> List[Dict[str, Any]]:
         url = "https://google.serper.dev/search"

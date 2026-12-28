@@ -14,6 +14,7 @@ from app.services.inbox_monitor import InboxMonitor
 from app.services.llm import LLMService
 from app.services.telegram import TelegramService
 from app.services.whatsapp import WhatsAppService
+from app.services.job_search import digest, get_profile, weekly_summary
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ async def run_discovery_pipeline(
 
     draft_limit = max_drafts if max_drafts is not None else cfg.max_drafts_per_run
 
-    raw_items = await disc.discover_all()
+    raw_items = await disc.discover_all(profile=get_profile(cfg, db))
     saved: List[Dict[str, Any]] = []
     for item in raw_items:
         row = db.upsert_opportunity(item)
@@ -66,6 +67,7 @@ async def run_discovery_pipeline(
                     role_title=opp["role_title"],
                     source=opp["source"],
                     post_text=opp.get("post_text") or "",
+                    profile=get_profile(cfg, db),
                 )
                 db.update_opportunity(
                     opp["id"],
@@ -283,6 +285,8 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         usage = db.get_daily_usage()
         remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
 
+        await messenger.send_text(target_chat, digest(db))
+
         jobs = [o for o in db.list_opportunities(min_score=cfg.min_match_score, limit=100)
                 if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")
                 and o.get("application_status", "saved") == "saved"][:5]
@@ -340,6 +344,10 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         res = await monitor.sync_once(messenger=messenger, target_chat=target_chat)
         logger.info("Inbox sync done: checked=%s updated=%s", res.checked, res.updated)
 
+    async def _job_weekly():
+        messenger, target_chat = _get_messenger(cfg)
+        await messenger.send_text(target_chat, weekly_summary(get_repository(cfg)))
+
     scheduler.add_job(
         _job_discover,
         "cron",
@@ -370,4 +378,6 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         id="flowdoor_inbox_sync",
         replace_existing=True,
     )
+    scheduler.add_job(_job_weekly, "cron", day_of_week="mon", hour=cfg.morning_digest_hour,
+                      minute=cfg.morning_digest_minute, id="flowdoor_weekly", replace_existing=True)
     return scheduler

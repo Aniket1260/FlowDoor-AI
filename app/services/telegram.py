@@ -52,6 +52,18 @@ class TelegramService:
         }
         return await self._post("sendMessage", payload)
 
+    async def send_document_text(self, to_phone: str, filename: str, content: str) -> Dict[str, Any]:
+        if self.settings.dry_run or not self.settings.telegram_configured:
+            return {"ok": True, "dry_run": True}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f"{self._base_url}/sendDocument",
+                data={"chat_id": to_phone},
+                files={"document": (filename, content.encode("utf-8"), "text/plain")},
+            )
+            response.raise_for_status()
+            return response.json()
+
     async def send_draft_preview(
         self,
         to_phone: str,
