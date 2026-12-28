@@ -78,11 +78,15 @@ class Settings(BaseSettings):
     # Phase 3 & 4 keys
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-20b"
     serper_api_key: str = ""
     apify_api_token: str = ""
     apollo_api_key: str = ""
     hunter_api_key: str = ""
     prospeo_api_key: str = ""
+    snov_client_id: str = ""
+    snov_client_secret: str = ""
 
     @property
     def followup_days_list(self) -> List[int]:
@@ -140,9 +144,24 @@ class Settings(BaseSettings):
         return bool(self.prospeo_api_key and not self.prospeo_api_key.startswith(("your_", "<")))
 
     @property
+    def snov_configured(self) -> bool:
+        return bool(
+            self.snov_client_id
+            and self.snov_client_secret
+            and not self.snov_client_id.startswith(("your_", "<"))
+        )
+
+    @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key and not self.groq_api_key.startswith(("your_", "<")))
+
+    @property
     def llm_configured(self) -> bool:
         if self.llm_provider.lower() == "gemini":
-            return bool(self.gemini_api_key and not self.gemini_api_key.startswith(("your_", "<")))
+            return bool(
+                (self.gemini_api_key and not self.gemini_api_key.startswith(("your_", "<")))
+                or self.groq_configured
+            )
         return bool(self.llm_api_key and not self.llm_api_key.startswith(("your_", "<")))
 
     @property

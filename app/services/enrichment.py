@@ -177,6 +177,13 @@ class EnrichmentService:
                 self._domain_cache[domain] = found
                 return found
 
+        # Step 5: Single Snov.io key (domain search — 50 free/mo)
+        if self.settings.snov_configured:
+            found = await self._lookup_snov(domain)
+            if found:
+                self._domain_cache[domain] = found
+                return found
+
         # Step 5: Single Apollo.io key (paid plans)
         if self.settings.apollo_configured:
             found = await self._lookup_apollo(domain)
@@ -306,6 +313,54 @@ class EnrichmentService:
                         }
         except Exception as exc:
             logger.warning("Prospeo lookup failed for %s: %s", domain, exc)
+        return None
+
+    async def _lookup_snov(self, domain: str) -> Optional[Dict[str, Any]]:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                tok_resp = await client.post(
+                    "https://api.snov.io/v1/oauth/access_token",
+                    data={
+                        "grant_type": "client_credentials",
+                        "client_id": self.settings.snov_client_id,
+                        "client_secret": self.settings.snov_client_secret,
+                    },
+                )
+                if tok_resp.is_error:
+                    logger.warning("Snov OAuth failed (%s)", tok_resp.status_code)
+                    return None
+                token = tok_resp.json().get("access_token")
+                if not token:
+                    return None
+
+                resp = await client.get(
+                    "https://api.snov.io/v2/domain-emails-with-info",
+                    params={
+                        "domain": domain,
+                        "type": "all",
+                        "limit": 5,
+                        "access_token": token,
+                    },
+                )
+                if resp.is_error:
+                    return None
+                emails = resp.json().get("emails") or []
+                for e in emails:
+                    addr = e.get("email")
+                    if addr:
+                        full_name = " ".join(
+                            p for p in (e.get("firstName"), e.get("lastName")) if p
+                        ).strip() or None
+                        return {
+                            "email": addr,
+                            "full_name": full_name,
+                            "title": e.get("position"),
+                            "email_source": "snov",
+                            "email_confidence": 80,
+                            "verified": e.get("status") == "verified",
+                        }
+        except Exception as exc:
+            logger.warning("Snov lookup failed for %s: %s", domain, exc)
         return None
 
     async def _lookup_apollo(self, domain: str) -> Optional[Dict[str, Any]]:

@@ -42,6 +42,7 @@ create table if not exists contacts (
         'apollo',
         'hunter',
         'prospeo',
+        'snov',
         'pattern',
         'manual'
     )),

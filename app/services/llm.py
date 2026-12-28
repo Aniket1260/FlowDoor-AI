@@ -58,10 +58,56 @@ class LLMService:
     ) -> str:
         provider = self.settings.llm_provider.lower()
         if provider == "gemini":
-            return await self._complete_gemini(system_prompt, user_prompt, temperature)
+            try:
+                return await self._complete_gemini(system_prompt, user_prompt, temperature)
+            except Exception as exc:
+                if self.settings.groq_configured:
+                    logger.warning(
+                        "Gemini failed (%s) — automatically falling back to Groq (%s).",
+                        exc,
+                        self.settings.groq_model,
+                    )
+                    return await self._complete_groq(
+                        system_prompt, user_prompt, temperature, max_tokens
+                    )
+                raise
+        if provider == "groq":
+            return await self._complete_groq(
+                system_prompt, user_prompt, temperature, max_tokens
+            )
         return await self._complete_openai_compat(
             system_prompt, user_prompt, temperature, max_tokens
         )
+
+    async def _complete_groq(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.settings.groq_api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.settings.groq_model,
+            "temperature": temperature,
+            # Ensure reasoning models (e.g. gpt-oss) have room for both reasoning and final text
+            "max_tokens": max(256, max_tokens),
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.is_error:
+                logger.error("Groq API error %s: %s", resp.status_code, resp.text[:400])
+            resp.raise_for_status()
+            data = resp.json()
+            return data["choices"][0]["message"]["content"].strip()
 
     async def _complete_openai_compat(
         self,
