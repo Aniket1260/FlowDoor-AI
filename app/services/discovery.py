@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -282,6 +283,11 @@ class DiscoveryService:
                     f"(site:myworkdayjobs.com OR site:apply.workable.com OR site:jobs.smartrecruiters.com OR site:icims.com OR site:jobs.jobvite.com OR site:recruitee.com OR site:applytojob.com) ({role_query}) ({loc_query}){exp_query}",
                     "mid",
                 ),
+                (
+                    "career_page",
+                    f'("careers" OR "jobs") ({role_query}) ({loc_query}){exp_query} -site:linkedin.com -site:naukri.com -site:foundit.in',
+                    "mid",
+                ),
             ]
             if visa_enabled:
                 countries = targeting.get("relocation_countries") or []
@@ -404,6 +410,9 @@ class DiscoveryService:
                     for job in resp.json().get("jobs", []):
                         title = str(job.get("title", ""))
                         loc = str((job.get("location") or {}).get("name", ""))
+                        details = html.unescape(re.sub(r"<[^>]+>", " ", str(job.get("content") or "")))
+                        if is_senior_or_high_exp(title, details):
+                            continue
                         if not self._matches_keywords(title, role_keywords):
                             continue
                         if location_keywords and loc and not self._matches_keywords(
@@ -420,7 +429,7 @@ class DiscoveryService:
                                 "role_title": title[:140],
                                 "location": loc,
                                 "job_url": job_url,
-                                "post_text": f"{title} at {company} ({loc})",
+                                "post_text": details[:3000] or f"{title} at {company} ({loc})",
                                 "dedupe_key": make_dedupe_key(company, title, job_url),
                             }
                         )
@@ -437,6 +446,8 @@ class DiscoveryService:
                     for job in resp.json():
                         title = str(job.get("text", ""))
                         loc = str((job.get("categories") or {}).get("location", ""))
+                        if is_senior_or_high_exp(title, str(job.get("descriptionPlain") or "")):
+                            continue
                         if not self._matches_keywords(title, role_keywords):
                             continue
                         if location_keywords and loc and not self._matches_keywords(
@@ -470,6 +481,9 @@ class DiscoveryService:
                     for job in resp.json().get("jobs", []):
                         title = str(job.get("title", ""))
                         loc = str(job.get("location", ""))
+                        details = str(job.get("descriptionPlain") or "")
+                        if is_senior_or_high_exp(title, details):
+                            continue
                         if not self._matches_keywords(title, role_keywords):
                             continue
                         if location_keywords and loc and not self._matches_keywords(
@@ -486,7 +500,7 @@ class DiscoveryService:
                                 "role_title": title[:140],
                                 "location": loc,
                                 "job_url": job_url,
-                                "post_text": f"{title} at {company} ({loc})",
+                                "post_text": details[:3000] or f"{title} at {company} ({loc})",
                                 "dedupe_key": make_dedupe_key(company, title, job_url),
                             }
                         )

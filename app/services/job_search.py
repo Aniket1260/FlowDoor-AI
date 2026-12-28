@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from app.services.llm import load_candidate_profile
+from app.services.default_boards import default_boards_with
 
 
 FILTER_KEY = "job_search_filters"
@@ -16,10 +17,16 @@ def get_profile(settings, repo):
     except (ValueError, TypeError):
         filters = {}
     profile.setdefault("targeting", {}).update(filters)
+    profile["target_ats_boards"] = default_boards_with(profile.get("target_ats_boards") or {})
     try:
         boards = repo.get_bot_state("job_search_boards")
         if boards:
-            profile["target_ats_boards"] = json.loads(boards)
+            saved = json.loads(boards)
+            if repo.get_bot_state("job_search_boards_version") != "1":
+                saved = default_boards_with(saved)
+                repo.set_bot_state("job_search_boards", json.dumps(saved))
+                repo.set_bot_state("job_search_boards_version", "1")
+            profile["target_ats_boards"] = saved
     except (ValueError, TypeError):
         pass
     return profile

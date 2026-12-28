@@ -60,7 +60,7 @@ def test_manual_jobs_filters_boards_and_job_help(monkeypatch):
         profile = get_profile(cfg, repo)
         assert profile["targeting"]["roles"] == ["Cloud Engineer", "Backend Engineer"]
         assert profile["targeting"]["remote_only"] is True
-        assert profile["target_ats_boards"]["smartrecruiters"] == ["Example"]
+        assert "Example" in profile["target_ats_boards"]["smartrecruiters"]
         cfg.llm_api_key = "test-key"
         assert "Tailored resume content" in await handler.handle_text("1", f"resume {job['id'][:8]}")
         assert "saved jobs" in await handler.handle_text("1", "today")

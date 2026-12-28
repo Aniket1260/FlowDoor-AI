@@ -214,6 +214,7 @@ class WhatsAppCommandHandler:
                     current.append(slug)
                 boards[board_type] = current
                 self.repo.set_bot_state("job_search_boards", json.dumps(boards))
+                self.repo.set_bot_state("job_search_boards_version", "1")
             msg = "Configured company boards: " + json.dumps(boards) + "\nUse `board add <type> <company-slug>` to search a board on the next `find`."
             await self.whatsapp.send_text(from_phone, msg)
             return msg

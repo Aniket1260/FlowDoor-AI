@@ -16,6 +16,8 @@ Additional Telegram commands:
 - `filters` shows preferences. Set `filter roles DevOps Engineer, Cloud Engineer`, `filter locations Pune, Remote`, `filter experience 1-2 years`, `filter remote on`, or `filter exclude Company A, Company B`. `filter reset` restores profile defaults. These affect future searches; experience changes search terms and AI context, while the current early-career prefilter still excludes senior and high-experience roles.
 - `boards` lists configured company feeds. Use `board add greenhouse stripe`, or the corresponding `lever`, `ashby`, or `smartrecruiters` company slug, and `board remove <type> <slug>` to remove it. These feeds are queried on the next discovery run; availability depends on the company. Serper also searches indexed Workday, Workable, iCIMS, Jobvite and other pages.
 
+The default direct feeds include Cloudflare, Datadog, Grafana Labs, MongoDB, GitLab, Rubrik, Onehouse, Visa and ServiceNow. These company endpoints were checked when the list was added; an available feed does not imply an eligible opening. They are merged with profile boards until Telegram board settings are changed, at which point the saved list controls additions and removals. Serper is required for indexed job boards and broad company-careers searches; direct feeds do not require it.
+
 ## Phase 1 & 2 (Included Now)
 - FastAPI backend with `/health` and Meta WhatsApp Cloud API webhook (`/webhooks/whatsapp`)
 - Interactive **Send / Edit / Skip** draft approval cards
