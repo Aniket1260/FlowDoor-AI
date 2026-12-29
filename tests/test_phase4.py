@@ -16,6 +16,7 @@ from app.services.enrichment import (
     EnrichmentService,
     extract_emails_from_text,
     infer_domain,
+    is_valid_outreach_email,
 )
 from app.services.llm import LLMService
 
@@ -74,6 +75,16 @@ def test_email_extraction_and_domain_inference():
     assert _guess_company_from_result("DevOps", "https://jobs.smartrecruiters.com/Visa/743999") == "Visa"
     assert _guess_company_from_result("Cloud", "https://datadog.recruitee.com/o/devops") == "Datadog"
     assert _guess_company_from_result("SRE", "https://postman.applytojob.com/apply/xyz") == "Postman"
+
+
+def test_is_valid_outreach_email_blocks_masked_and_placeholders():
+    assert is_valid_outreach_email("n*******@accenture.com") is False
+    assert is_valid_outreach_email("careers@crewlia.com") is False
+    assert is_valid_outreach_email("superman@superapp.com") is False
+    assert is_valid_outreach_email("support@outmarket.com") is False
+    assert is_valid_outreach_email("contact@jobs.com") is False
+    assert is_valid_outreach_email("pavan.telluru@shipconsole.com") is True
+    assert is_valid_outreach_email("rohan@kantiv.com") is True
 
 
 def test_senior_and_high_exp_prefilter():

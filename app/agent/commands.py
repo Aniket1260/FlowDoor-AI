@@ -71,6 +71,15 @@ class WhatsAppCommandHandler:
                 f"first emails sent today). {thread['company_name']} stays queued for tomorrow."
             )
 
+        from app.services.enrichment import is_valid_outreach_email
+
+        if not is_valid_outreach_email(thread["recipient_email"]):
+            self.repo.update_thread(thread["id"], {"status": "skipped"})
+            return (
+                f"Blocked invalid/masked/placeholder email for *{thread['company_name']}*: "
+                f"`{thread['recipient_email']}`."
+            )
+
         # Atomically claim the thread so rapid double-taps on Send never send twice
         self.repo.update_thread(thread["id"], {"status": "approved"})
 

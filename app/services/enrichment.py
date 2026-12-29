@@ -37,7 +37,36 @@ IGNORED_EMAIL_PREFIXES = (
     "abuse@",
     "contact@",
     "info@",
+    "careers@",
+    "career@",
+    "jobs@",
+    "admin@",
+    "webmaster@",
+    "postmaster@",
+    "superman@",
+    "test@",
+    "demo@",
+    "example@",
+    "hello@",
+    "team@",
 )
+
+
+def is_valid_outreach_email(email: str) -> bool:
+    """Reject masked (***), malformed, placeholder, and generic non-personal emails."""
+    e = (email or "").strip().lower()
+    if not e or "@" not in e or "*" in e or " " in e or ".." in e:
+        return False
+    local, _, domain = e.partition("@")
+    if not local or not domain or "." not in domain:
+        return False
+    if domain in IGNORED_EMAIL_DOMAINS:
+        return False
+    if e.startswith(IGNORED_EMAIL_PREFIXES):
+        return False
+    if not re.fullmatch(r"[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}", e):
+        return False
+    return True
 
 JOB_BOARD_HOSTS = (
     "linkedin.com",
@@ -212,7 +241,7 @@ class EnrichmentService:
         # Step 3: Single Hunter.io key (domain search — 50 free/mo)
         if self.settings.hunter_configured:
             found = await self._lookup_hunter(domain)
-            if found:
+            if found and is_valid_outreach_email(found.get("email", "")):
                 self.repo.increment_daily_usage(hunter_credits=1)
                 self._domain_cache[domain] = found
                 return found
@@ -220,21 +249,21 @@ class EnrichmentService:
         # Step 4: Single Prospeo key (person search by domain — 75 free/mo)
         if self.settings.prospeo_configured:
             found = await self._lookup_prospeo(domain)
-            if found:
+            if found and is_valid_outreach_email(found.get("email", "")):
                 self._domain_cache[domain] = found
                 return found
 
         # Step 5: Single Snov.io key (domain search — 50 free/mo)
         if self.settings.snov_configured:
             found = await self._lookup_snov(domain)
-            if found:
+            if found and is_valid_outreach_email(found.get("email", "")):
                 self._domain_cache[domain] = found
                 return found
 
         # Step 5: Single Apollo.io key (paid plans)
         if self.settings.apollo_configured:
             found = await self._lookup_apollo(domain)
-            if found:
+            if found and is_valid_outreach_email(found.get("email", "")):
                 self.repo.increment_daily_usage(apollo_credits=1)
                 self._domain_cache[domain] = found
                 return found
@@ -301,18 +330,22 @@ class EnrichmentService:
                 emails = (resp.json().get("data") or {}).get("emails") or []
                 if not emails:
                     return None
-                best = emails[0]
-                full_name = " ".join(
-                    p for p in (best.get("first_name"), best.get("last_name")) if p
-                ).strip() or None
-                return {
-                    "email": best["value"],
-                    "full_name": full_name,
-                    "title": best.get("position"),
-                    "email_source": "hunter",
-                    "email_confidence": int(best.get("confidence", 80)),
-                    "verified": best.get("verification", {}).get("status") == "valid",
-                }
+                for best in emails:
+                    addr = best.get("value")
+                    if not addr or not is_valid_outreach_email(addr):
+                        continue
+                    full_name = " ".join(
+                        p for p in (best.get("first_name"), best.get("last_name")) if p
+                    ).strip() or None
+                    return {
+                        "email": addr,
+                        "full_name": full_name,
+                        "title": best.get("position"),
+                        "email_source": "hunter",
+                        "email_confidence": int(best.get("confidence", 80)),
+                        "verified": best.get("verification", {}).get("status") == "valid",
+                    }
+                return None
         except Exception as exc:
             logger.warning("Hunter lookup failed for %s: %s", domain, exc)
         return None
@@ -349,7 +382,7 @@ class EnrichmentService:
                         if isinstance(email_obj, dict)
                         else (email_obj if isinstance(email_obj, str) else None)
                     )
-                    if email:
+                    if email and is_valid_outreach_email(email):
                         return {
                             "email": email,
                             "full_name": person.get("full_name") or person.get("name"),
@@ -394,7 +427,7 @@ class EnrichmentService:
                 emails = resp.json().get("emails") or []
                 for e in emails:
                     addr = e.get("email")
-                    if addr:
+                    if addr and is_valid_outreach_email(addr):
                         full_name = " ".join(
                             p for p in (e.get("firstName"), e.get("lastName")) if p
                         ).strip() or None
