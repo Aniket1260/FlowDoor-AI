@@ -53,7 +53,15 @@ async def lifespan(_app: FastAPI):
     if cfg.scheduler_enabled:
         scheduler = create_scheduler(cfg)
         scheduler.start()
-        logger.info("APScheduler started (discovery every %sh, follow-ups every %sh).", cfg.discovery_interval_hours, cfg.followup_interval_hours)
+        _app.state.scheduler = scheduler
+        job_times = {
+            j.id: j.next_run_time.isoformat() if j.next_run_time else None
+            for j in scheduler.get_jobs()
+        }
+        logger.info("APScheduler started (tz=%s). Next runs: %s", cfg.timezone, job_times)
+    else:
+        _app.state.scheduler = None
+        logger.warning("APScheduler is DISABLED (set SCHEDULER_ENABLED=true in Railway Variables!).")
 
     try:
         yield
@@ -96,6 +104,15 @@ class TestDraftRequest(BaseModel):
 @app.get("/health")
 async def health():
     cfg = get_settings()
+    sched = getattr(app.state, "scheduler", None)
+    next_runs = (
+        {
+            j.id: j.next_run_time.isoformat() if j.next_run_time else None
+            for j in sched.get_jobs()
+        }
+        if sched is not None
+        else {}
+    )
     return {
         "status": "ok",
         "env": cfg.app_env,
@@ -105,6 +122,9 @@ async def health():
         "telegram_configured": cfg.telegram_configured,
         "whatsapp_configured": cfg.whatsapp_configured,
         "composio_configured": cfg.composio_configured,
+        "scheduler_enabled": cfg.scheduler_enabled,
+        "timezone": cfg.timezone,
+        "next_scheduled_runs": next_runs,
     }
 
 
