@@ -10,6 +10,10 @@ For an existing Supabase database, rerun `app/db/schema.sql` to add the applicat
 
 Additional Telegram commands:
 
+Outreach drafts use a value-first approach: the model connects available company/job information to a relevant candidate proof point and a clear request. When a search provider is configured and dry-run is off, discovery may make up to `COMPANY_RESEARCH_MAX_QUERIES_PER_RUN` additional searches (default 3), once per company per run. Search snippets and source links appear with the draft for review; they are not verified facts. If research is unavailable or the limit is reached, drafts use the job details and profile instead. Existing discovery and contact enrichment can make additional provider calls beyond this research limit. Set the limit to 0 to disable extra research.
+
+Indexed discovery and company research use Serper when configured. A sweep can issue 8–9 discovery searches plus up to 3 company-research searches; contact enrichment can make additional searches. Direct company-board feeds work without Serper.
+
 - `today` and `weekly` show a daily action list and the last seven days of recorded outcomes. Application counts reflect the most recent status change, not a full event history. Scheduled summaries require `SCHEDULER_ENABLED=true`.
 - `add job https://... | Company | Role | optional job description` saves a link. Include the job description for more useful AI assistance; pages are not automatically fetched.
 - `fit <id>`, `resume <id>`, and `referral <id>` use your profile and saved job text. Add `| additional job or recipient details` to supply context. Resumes arrive as editable text files on Telegram; review them before use. Referral messages are drafts and are not sent to a contact.

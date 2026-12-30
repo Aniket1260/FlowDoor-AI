@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     followup_interval_hours: int = 2
     min_match_score: int = 50
     max_drafts_per_run: int = 20
+    company_research_max_queries_per_run: int = 3
     require_verified_email: bool = True
     max_contacts_startup: int = 1
     max_contacts_mid_large: int = 5
@@ -85,7 +86,6 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
     serper_api_key: str = ""
-    apify_api_token: str = ""
     apollo_api_key: str = ""
     hunter_api_key: str = ""
     prospeo_api_key: str = ""

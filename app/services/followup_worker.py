@@ -92,7 +92,12 @@ class FollowUpWorker:
                 continue
 
             # Guard: stop follow-ups automatically if recipient replied
-            if self.gmail.has_thread_reply(gmail_tid):
+            try:
+                has_reply = self.gmail.has_thread_reply(gmail_tid)
+            except Exception as exc:
+                result.errors.append(f"{thread['company_name']}: inbox check failed; follow-up not sent ({exc})")
+                continue
+            if has_reply:
                 self.repo.update_thread(
                     thread["id"],
                     {"status": "replied", "next_followup_at": None},

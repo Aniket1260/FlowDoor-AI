@@ -19,6 +19,7 @@ from app.services.llm import LLMService
 from app.services.whatsapp import WhatsAppService
 from app.services.job_search import FILTER_KEY, digest, get_profile, job_help, weekly_summary
 from app.services.discovery import make_dedupe_key
+from app.agent.intent import translate_request
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,12 @@ class WhatsAppCommandHandler:
                     remaining_slots=self._remaining_slots(),
                 )
                 return f"Updated draft for {updated['company_name']}."
+
+        # Apply only explicit supported intents; never execute arbitrary model output.
+        translated = translate_request(raw)
+        if translated:
+            raw = translated
+            lower = raw.lower()
 
         # Application tracking is independent of outreach status: a job remains
         # useful even when no contact email was found.
@@ -441,7 +448,7 @@ class WhatsAppCommandHandler:
             count = int(num_match.group(1)) if num_match else self.settings.max_drafts_per_run
             await self.whatsapp.send_text(
                 from_phone,
-                f"Searching for up to {count} fresh 0-3 year verified leads across all 6 sources + 10 ATS platforms...",
+                f"Searching configured job sources and preparing up to {count} outreach drafts...",
             )
             from app.scheduler import run_discovery_pipeline
 
@@ -474,10 +481,16 @@ class WhatsAppCommandHandler:
             return msg
 
         if any(kw in lower for kw in ("check inbox", "inbox", "replies", "any reply")):
+            if self.settings.dry_run or not self.settings.composio_configured:
+                msg = "Gmail inbox was not checked: dry-run is enabled or Gmail is not configured."
+                await self.whatsapp.send_text(from_phone, msg)
+                return msg
             await self.whatsapp.send_text(from_phone, "Checking your Gmail inbox for replies and bounces...")
             monitor = InboxMonitor(settings=self.settings, repo=self.repo, gmail=self.gmail)
             sync_res = await monitor.sync_once(messenger=self.whatsapp, target_chat=from_phone)
-            if sync_res.updated:
+            if sync_res.errors:
+                msg = f"Checked {sync_res.checked} thread(s); {sync_res.errors} could not be checked. Updates: {', '.join(sync_res.updated) or 'none confirmed'}."
+            elif sync_res.updated:
                 msg = f"Checked {sync_res.checked} thread(s). Updates: {', '.join(sync_res.updated)}"
             else:
                 msg = f"Checked {sync_res.checked} sent thread(s) — no new replies or bounces yet."
@@ -494,6 +507,13 @@ class WhatsAppCommandHandler:
                 return msg
             remaining = self._remaining_slots()
             for t in pending:
+                research_raw = self.repo.get_bot_state(f"research:{t['id']}")
+                if research_raw:
+                    try:
+                        research_items = json.loads(research_raw)
+                        await self.whatsapp.send_text(from_phone, "Research for " + t["company_name"] + " (verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research_items))
+                    except (ValueError, TypeError, KeyError):
+                        logger.warning("Invalid stored company research for %s", t["id"])
                 await self.whatsapp.send_draft_preview(
                     to_phone=from_phone,
                     thread_id=t["id"],
@@ -621,6 +641,7 @@ class WhatsAppCommandHandler:
                         "Mention exact commands he can send when helpful: "
                         "`find` / `more companies`, `pending`, `send all`, `hold <company>`, "
                         "`inbox`, `slots`, `stats`, `pause`, `resume`."
+                        " Never claim a search, change, or email was performed unless the user has received an actual action result."
                     ),
                     user_prompt=f"Live status: {context}\n\nUser message: {raw}",
                     temperature=0.3,

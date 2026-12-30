@@ -19,6 +19,9 @@ class FakeGmailInbox(ComposioGmailService):
 
 
 class FakeLLMClassifier(LLMService):
+    async def complete(self, system_prompt, user_prompt, **kwargs):
+        return "The sender requested an interview."
+
     async def classify_reply(self, subject: str, body: str) -> str:
         if "interview" in body.lower():
             return "interview"
@@ -104,6 +107,13 @@ def test_inbox_monitor_classifies_interview_bounce_and_ooo():
     assert repo.get_thread(t_ooo["id"])["status"] == "sent"
     assert repo.get_thread(t_ooo["id"])["next_followup_at"] is not None
     assert res.alerts_sent == 2  # interview + bounce alert (OOO stays quiet)
+    assert "https://mail.google.com/mail/u/0/#all/gt_int" in messenger.texts[0]
+
+    gmail.threads["gt_int"].append({"id": "m1_r2", "from": "recruiter@bigco.com", "messageText": "Recruiting will be in touch."})
+    res2 = asyncio.run(monitor.sync_once(messenger=messenger, target_chat="1242076281"))
+    assert "BigCo: reply" in res2.updated
+    assert repo.get_thread(t_int["id"])["status"] == "interview"
+    assert "recruiter@bigco.com" in messenger.texts[-1]
 
 
 def test_company_count_helper():

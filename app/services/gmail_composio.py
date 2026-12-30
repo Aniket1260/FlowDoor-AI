@@ -183,8 +183,10 @@ class ComposioGmailService:
 
     def fetch_thread_messages(self, gmail_thread_id: str) -> list[Dict[str, Any]]:
         """Fetch messages in a Gmail thread via Composio."""
-        if self.settings.dry_run or not self.settings.composio_configured:
+        if self.settings.dry_run:
             return []
+        if not self.settings.composio_configured:
+            raise RuntimeError("Gmail connection is not configured")
         try:
             client = self._get_client()
             resp = client.tools.execute(
@@ -193,11 +195,17 @@ class ComposioGmailService:
                 user_id=self.settings.composio_entity_id,
                 dangerously_skip_version_check=True,
             )
+            if isinstance(resp, dict) and resp.get("successful") is False:
+                raise RuntimeError(str(resp.get("error") or "Gmail thread fetch failed"))
             data = resp.get("data", {}) if isinstance(resp, dict) else {}
-            return data.get("messages", []) if isinstance(data, dict) else []
+            if isinstance(data, dict) and isinstance(data.get("response_data"), dict):
+                data = data["response_data"]
+            if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+                raise RuntimeError("Gmail returned an unrecognized thread response")
+            return data["messages"]
         except Exception as exc:
             logger.exception("Error fetching Gmail thread %s: %s", gmail_thread_id, exc)
-            return []
+            raise RuntimeError("Gmail thread could not be checked") from exc
 
     def has_thread_reply(self, gmail_thread_id: str) -> bool:
         """Check if a Gmail thread received any reply before sending a follow-up."""

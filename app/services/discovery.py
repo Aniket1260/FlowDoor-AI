@@ -332,9 +332,9 @@ class DiscoveryService:
                             }
                         )
                 except Exception as exc:
-                    logger.warning("Serper discovery failed for %s: %s", source, exc)
+                    logger.warning("Search discovery failed for %s: %s", source, type(exc).__name__)
         else:
-            logger.info("SERPER_API_KEY not set — skipping Serper search discovery.")
+            logger.warning("Search provider not configured — skipping indexed discovery.")
 
         excluded = {str(name).strip().lower() for name in targeting.get("excluded_companies", [])}
         results = [item for item in results if item.get("company_name", "").strip().lower() not in excluded]

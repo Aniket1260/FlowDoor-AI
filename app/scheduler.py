@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import json
 from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -92,6 +93,8 @@ async def run_discovery_pipeline(
     skipped_unverified = 0
     skipped_cap = 0
     skipped_dup = 0
+    research_cache: Dict[str, List[Dict[str, str]]] = {}
+    research_queries = 0
     usage = db.get_daily_usage()
     remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
 
@@ -206,6 +209,19 @@ async def run_discovery_pipeline(
         enriched_count += 1
 
         if cfg.llm_configured:
+            research: List[Dict[str, str]] = []
+            company_key = opp["company_name"].strip().lower()
+            if company_key in research_cache:
+                research = research_cache[company_key]
+            elif cfg.serper_configured and not cfg.dry_run and research_queries < max(0, cfg.company_research_max_queries_per_run):
+                research_queries += 1
+                try:
+                    company_query = opp['company_name'].replace('"', '')[:100]
+                    hits = await disc.search_serper(f'"{company_query}" engineering infrastructure platform open source', num=5)
+                    research = [{"title": str(h.get("title") or "")[:200], "url": str(h.get("link") or "")[:500], "snippet": str(h.get("snippet") or "")[:500]} for h in hits if h.get("link") and h.get("snippet")][:3]
+                except Exception:
+                    logger.warning("Company research failed for %s", opp["company_name"], exc_info=True)
+                research_cache[company_key] = research
             draft = await model.draft_initial_email(
                 company_name=opp["company_name"],
                 role_title=opp["role_title"],
@@ -213,14 +229,15 @@ async def run_discovery_pipeline(
                 source=opp["source"],
                 context_text=opp.get("post_text") or "",
                 job_url=opp.get("job_url"),
+                company_research=research,
             )
         else:
             draft = {
                 "subject": f"{opp['role_title']} at {opp['company_name']}",
                 "body": (
                     f"Hi {contact_info.get('full_name') or 'there'},\n\n"
-                    f"I saw the {opp['role_title']} opening at {opp['company_name']} "
-                    "and attached my resume for quick context.\n\nThanks!"
+                    f"I saw the {opp['role_title']} opening at {opp['company_name']}. "
+                    "Could you point me toward the right person to speak with about the role?\n\nThanks!"
                 ),
             }
 
@@ -236,6 +253,11 @@ async def run_discovery_pipeline(
             status="pending_approval",
         )
         db.update_opportunity(opp["id"], {"status": "queued"})
+
+        if cfg.llm_configured and research:
+            db.set_bot_state(f"research:{thread['id']}", json.dumps(research))
+            if send_notifications:
+                await messenger.send_text(target_chat, "Research for " + opp["company_name"] + " (search snippets; verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research))
 
         if send_notifications:
             await messenger.send_draft_preview(
@@ -257,6 +279,7 @@ async def run_discovery_pipeline(
         "candidates": len(candidates),
         "enriched": enriched_count,
         "drafted": drafted,
+        "company_research_queries": research_queries,
         "skipped": {
             "no_email": skipped_no_email,
             "pattern_only": skipped_unverified,
@@ -306,6 +329,13 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
             return
 
         for thread in pending:
+            research_raw = db.get_bot_state(f"research:{thread['id']}")
+            if research_raw:
+                try:
+                    research_items = json.loads(research_raw)
+                    await messenger.send_text(target_chat, "Research for " + thread["company_name"] + " (verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research_items))
+                except (ValueError, KeyError, TypeError):
+                    logger.warning("Invalid stored company research for %s", thread["id"])
             await messenger.send_draft_preview(
                 to_phone=target_chat,
                 thread_id=thread["id"],
@@ -328,13 +358,15 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         logger.info("Running scheduled zero-tap follow-up worker...")
         worker = FollowUpWorker(settings=cfg)
         res = await worker.run_once(ignore_window=False)
-        if res.sent or res.cancelled_replied:
+        if res.sent or res.cancelled_replied or res.errors:
             messenger, target_chat = _get_messenger(cfg)
             lines = ["Auto Follow-Up Update"]
             if res.sent:
                 lines.append("Sent: " + ", ".join(res.sent))
             if res.cancelled_replied:
                 lines.append("Replies detected (stopped): " + ", ".join(res.cancelled_replied))
+            if res.errors:
+                lines.append("Follow-ups need attention: " + "; ".join(res.errors))
             await messenger.send_text(target_chat, "\n".join(lines))
 
     async def _job_inbox_sync():
@@ -342,6 +374,8 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         messenger, target_chat = _get_messenger(cfg)
         monitor = InboxMonitor(settings=cfg)
         res = await monitor.sync_once(messenger=messenger, target_chat=target_chat)
+        if res.errors:
+            await messenger.send_text(target_chat, f"Inbox monitoring failed for {res.errors} thread(s); check Gmail connection and logs.")
         logger.info("Inbox sync done: checked=%s updated=%s", res.checked, res.updated)
 
     async def _job_weekly():
@@ -369,13 +403,6 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
         "interval",
         hours=cfg.followup_interval_hours,
         id="flowdoor_followups",
-        replace_existing=True,
-    )
-    scheduler.add_job(
-        _job_inbox_sync,
-        "interval",
-        minutes=30,
-        id="flowdoor_inbox_sync",
         replace_existing=True,
     )
     scheduler.add_job(_job_weekly, "cron", day_of_week="mon", hour=cfg.morning_digest_hour,

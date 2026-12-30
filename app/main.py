@@ -35,6 +35,34 @@ async def lifespan(_app: FastAPI):
     stop_event = asyncio.Event()
     polling_task: Optional[asyncio.Task] = None
 
+    async def monitor_inbox():
+        while not stop_event.is_set():
+            try:
+                messenger = TelegramService(cfg) if cfg.messaging_channel.lower() == "telegram" else WhatsAppService(cfg)
+                target = cfg.telegram_allowed_chat_id if cfg.messaging_channel.lower() == "telegram" else cfg.whatsapp_user_phone
+                if not cfg.composio_configured:
+                    raise RuntimeError("Gmail connection is not configured")
+                if cfg.dry_run:
+                    raise RuntimeError("Dry-run mode cannot monitor Gmail")
+                if not target:
+                    raise RuntimeError("Inbox alert destination is not configured")
+                result = await InboxMonitor(settings=cfg).sync_once(messenger=messenger, target_chat=target)
+                if result.errors:
+                    await messenger.send_text(target, f"Inbox monitoring failed for {result.errors} thread(s); check the Gmail connection.")
+            except Exception:
+                logger.exception("Background inbox monitoring failed")
+                try:
+                    if target:
+                        await messenger.send_text(target, "Inbox monitoring failed. Check the Gmail connection and application logs.")
+                except Exception:
+                    logger.exception("Could not deliver inbox monitoring failure alert")
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=300)
+            except asyncio.TimeoutError:
+                pass
+
+    inbox_task = asyncio.create_task(monitor_inbox())
+
     if (
         cfg.messaging_channel.lower() == "telegram"
         and cfg.telegram_polling
@@ -69,6 +97,11 @@ async def lifespan(_app: FastAPI):
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         stop_event.set()
+        inbox_task.cancel()
+        try:
+            await inbox_task
+        except asyncio.CancelledError:
+            pass
         if polling_task is not None:
             polling_task.cancel()
             try:
