@@ -132,6 +132,17 @@ class WhatsAppCommandHandler:
             return msg
 
         action, thread_id = button_id.split(":", 1)
+        if action in ("jobapplied", "jobskip"):
+            jobs = [j for j in self.repo.list_opportunities(limit=1000) if j['id'] == thread_id]
+            if not jobs:
+                msg = "Job not found."
+            else:
+                status = "applied" if action == "jobapplied" else "skipped"
+                job = jobs[0]
+                self.repo.update_opportunity(thread_id, {"application_status": status, "application_updated_at": utc_now_iso()})
+                msg = f"Marked {job['company_name']} - {job['role_title']} as {status}."
+            await self.whatsapp.send_text(from_phone, msg)
+            return msg
         thread = self.repo.get_thread(thread_id)
         if not thread:
             msg = "Draft not found (it may have been removed)."
@@ -316,6 +327,10 @@ class WhatsAppCommandHandler:
             if not rows:
                 msg = "No matching jobs yet. Send `find` to search." if lower != "applications" else "No tracked applications yet. Use `applied <job id>` after applying."
             else:
+                if lower in ("jobs", "shortlist") and hasattr(self.whatsapp, "send_job_card"):
+                    for job in rows[:10]:
+                        await self.whatsapp.send_job_card(from_phone, job)
+                    return f"Showing {min(len(rows), 10)} job cards."
                 lines = ["Applications:" if lower == "applications" else "Job shortlist (check the listing before applying):"]
                 for o in rows[:10]:
                     lines.append(f"\n{o['id'][:8]} | {o['company_name']} | {o['role_title']}\nScore: {o.get('match_score', 0)}/100 | {o.get('application_status', 'saved')}\n{(o.get('match_reason') or 'Review the listing for fit.')[:180]}\n{o['job_url']}")
@@ -507,13 +522,6 @@ class WhatsAppCommandHandler:
                 return msg
             remaining = self._remaining_slots()
             for t in pending:
-                research_raw = self.repo.get_bot_state(f"research:{t['id']}")
-                if research_raw:
-                    try:
-                        research_items = json.loads(research_raw)
-                        await self.whatsapp.send_text(from_phone, "Research for " + t["company_name"] + " (verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research_items))
-                    except (ValueError, TypeError, KeyError):
-                        logger.warning("Invalid stored company research for %s", t["id"])
                 await self.whatsapp.send_draft_preview(
                     to_phone=from_phone,
                     thread_id=t["id"],

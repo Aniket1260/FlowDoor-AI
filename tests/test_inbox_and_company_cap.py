@@ -123,3 +123,24 @@ def test_company_count_helper():
     repo.create_thread(c1["id"], "Google", "DevOps", "a@google.com", "S1", "B1", status="sent")
     repo.create_thread(c2["id"], "google", "SRE", "b@google.com", "S2", "B2", status="pending_approval")
     assert repo.count_threads_for_company("Google", statuses=["sent", "pending_approval"]) == 2
+
+
+def test_changed_subject_reply_in_separate_thread():
+    class Gmail(FakeGmailInbox):
+        def fetch_recent_inbox(self, addresses):
+            return [{"messageId": "reply2", "threadId": "new_thread", "sender": "Alex <alex@example.org>",
+                     "subject": "Not here anymore Re: Cloud Engineer role", "messageText": "I have stepped down."}]
+
+    cfg = Settings(_env_file=None, dry_run=False, composio_api_key="test-key")
+    repo = InMemoryRepository()
+    contact = repo.create_contact(email="alex@example.org")
+    thread = repo.create_thread(contact["id"], "Example", "Cloud Engineer", "alex@example.org", "Cloud Engineer role", "Hello", status="sent")
+    repo.update_thread(thread["id"], {"gmail_thread_id": "original", "last_message_id": "sent1"})
+    gmail = Gmail({"original": [{"id": "sent1"}]})
+    messenger = FakeMessenger()
+    monitor = InboxMonitor(settings=cfg, repo=repo, gmail=gmail)
+    result = asyncio.run(monitor.sync_once(messenger=messenger, target_chat="1"))
+    assert result.updated == ["Example: reply"]
+    assert repo.get_thread(thread["id"])["next_followup_at"] is None
+    assert "#all/new_thread" in messenger.texts[0]
+    assert not asyncio.run(monitor.sync_once(messenger=messenger, target_chat="1")).updated

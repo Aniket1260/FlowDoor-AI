@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from email.utils import parseaddr
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
@@ -64,6 +65,14 @@ class InboxMonitor:
         for status in ("sent", "replied", "interview", "closed", "bounced"):
             sent_threads.extend(self.repo.list_threads(status=status, limit=1000))
 
+        recent = []
+        if not self.settings.dry_run and self.settings.composio_configured:
+            try:
+                recent = self.gmail.fetch_recent_inbox([t.get("recipient_email", "") for t in sent_threads])
+            except Exception:
+                logger.exception("Could not search recent inbox for replies in separate threads")
+                result.errors += 1
+
         for thread in sent_threads:
             gmail_tid = thread.get("gmail_thread_id")
             if not gmail_tid:
@@ -77,6 +86,19 @@ class InboxMonitor:
                 result.errors += 1
                 continue
             latest = self._extract_latest_reply(messages, thread.get("last_message_id"))
+            external = False
+            if not latest:
+                original_subject = (thread.get("subject") or "").strip().lower()
+                recipient = (thread.get("recipient_email") or "").strip().lower()
+                for candidate in recent:
+                    sender = parseaddr(str(candidate.get("sender") or candidate.get("from") or ""))[1].lower()
+                    subject_text = str(candidate.get("subject") or "").lower()
+                    candidate_id = str(candidate.get("messageId") or candidate.get("id") or "")
+                    candidate_thread = str(candidate.get("threadId") or candidate.get("thread_id") or "")
+                    if (sender == recipient and original_subject and original_subject in subject_text and candidate_id
+                            and candidate_thread != gmail_tid and not self.repo.get_bot_state(f"inbox_seen:{candidate_id}")):
+                        latest, external = candidate, True
+                        break
             if not latest:
                 continue
 
@@ -124,7 +146,7 @@ class InboxMonitor:
                 new_status = thread["status"]
             updates: Dict[str, Any] = {
                 "status": new_status,
-                "last_message_id": msg_id or thread.get("last_message_id"),
+                "last_message_id": thread.get("last_message_id") if external else (msg_id or thread.get("last_message_id")),
             }
             if label in ("ooo", "delivery_delay") and thread.get("status") == "sent":
                 updates["next_followup_at"] = compute_next_followup_at(1 if label == "delivery_delay" else 7)
@@ -159,7 +181,7 @@ class InboxMonitor:
                     f"[{label.upper()}] {thread['company_name']} — {thread['role_title']}\n"
                     f"From: {latest.get('from') or latest.get('sender') or 'Unknown sender'}\n"
                     f"Subject: {subject}\n\n"
-                    f"{summary}\n\nOpen Gmail: https://mail.google.com/mail/u/0/#all/{quote(str(gmail_tid), safe='')}"
+                    f"{summary}\n\nOpen Gmail: https://mail.google.com/mail/u/0/#all/{quote(str(latest.get('threadId') or latest.get('thread_id') or gmail_tid), safe='')}"
                 )
                 if label == "delivery_delay":
                     header += "\n\n(Delivery delayed; follow-up postponed one day.)"
@@ -169,5 +191,7 @@ class InboxMonitor:
                     header += "\n\n(Auto follow-ups stopped — reply manually or approve your next step!)"
                 await messenger.send_text(target_chat, header)
                 result.alerts_sent += 1
+            if external and msg_id:
+                self.repo.set_bot_state(f"inbox_seen:{msg_id}", "1")
 
         return result

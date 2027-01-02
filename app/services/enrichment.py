@@ -64,9 +64,18 @@ def is_valid_outreach_email(email: str) -> bool:
         return False
     if e.startswith(IGNORED_EMAIL_PREFIXES):
         return False
+    if re.search(r"(?:^|[._+\-])(secretary|legal|investor|investors|compliance|privacy|billing|press|abuse|support|noreply|postmaster|sales)(?:$|[._+\-])", local):
+        return False
     if not re.fullmatch(r"[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}", e):
         return False
     return True
+
+
+def is_relevant_contact_title(title: Optional[str]) -> bool:
+    text = (title or "").lower()
+    if re.search(r"\b(secretary|legal|counsel|investor|finance|compliance|sales|marketing|accountant)\b", text):
+        return False
+    return bool(re.search(r"\b(recruit(?:er|ing|ment)?|talent acquisition|hiring manager|engineering manager|software engineer|devops engineer|site reliability|platform engineer|founder|co-founder|chief technology officer|cto)\b", text))
 
 JOB_BOARD_HOSTS = (
     "linkedin.com",
@@ -157,6 +166,8 @@ def extract_emails_from_text(text: str) -> List[str]:
             continue
         if email.startswith(IGNORED_EMAIL_PREFIXES):
             continue
+        if not is_valid_outreach_email(email):
+            continue
         if email not in found:
             found.append(email)
     return found
@@ -215,20 +226,20 @@ class EnrichmentService:
 
         # Step 1: Direct email inside the discovered post/JD (0 credits)
         direct_emails = extract_emails_from_text(text)
-        if direct_emails:
+        if direct_emails and re.search(r"\b(refer(?:ral|ring)?|recruit(?:er|ing|ment)?|hiring|send (?:your )?(?:resume|cv))\b", text, re.I):
             return {
                 "email": direct_emails[0],
                 "full_name": None,
                 "title": "Post Contact",
                 "email_source": "direct",
                 "email_confidence": 95,
-                "verified": True,
+                "verified": False,
             }
 
         # Step 2: Public Serper search for recruiter/referral emails (0 enrichment credits)
         if self.settings.serper_configured and company:
             found = await self._search_public_email(company)
-            if found:
+            if found and is_relevant_contact_title(found.get("title")) and found.get("verified"):
                 return found
 
         domain = infer_domain(company, job_url)
@@ -241,7 +252,7 @@ class EnrichmentService:
         # Step 3: Single Hunter.io key (domain search — 50 free/mo)
         if self.settings.hunter_configured:
             found = await self._lookup_hunter(domain)
-            if found and is_valid_outreach_email(found.get("email", "")):
+            if found and is_valid_outreach_email(found.get("email", "")) and is_relevant_contact_title(found.get("title")) and found.get("verified"):
                 self.repo.increment_daily_usage(hunter_credits=1)
                 self._domain_cache[domain] = found
                 return found
@@ -249,21 +260,21 @@ class EnrichmentService:
         # Step 4: Single Prospeo key (person search by domain — 75 free/mo)
         if self.settings.prospeo_configured:
             found = await self._lookup_prospeo(domain)
-            if found and is_valid_outreach_email(found.get("email", "")):
+            if found and is_valid_outreach_email(found.get("email", "")) and is_relevant_contact_title(found.get("title")) and found.get("verified"):
                 self._domain_cache[domain] = found
                 return found
 
         # Step 5: Single Snov.io key (domain search — 50 free/mo)
         if self.settings.snov_configured:
             found = await self._lookup_snov(domain)
-            if found and is_valid_outreach_email(found.get("email", "")):
+            if found and is_valid_outreach_email(found.get("email", "")) and is_relevant_contact_title(found.get("title")) and found.get("verified"):
                 self._domain_cache[domain] = found
                 return found
 
         # Step 5: Single Apollo.io key (paid plans)
         if self.settings.apollo_configured:
             found = await self._lookup_apollo(domain)
-            if found and is_valid_outreach_email(found.get("email", "")):
+            if found and is_valid_outreach_email(found.get("email", "")) and is_relevant_contact_title(found.get("title")) and found.get("verified"):
                 self.repo.increment_daily_usage(apollo_credits=1)
                 self._domain_cache[domain] = found
                 return found
@@ -332,7 +343,7 @@ class EnrichmentService:
                     return None
                 for best in emails:
                     addr = best.get("value")
-                    if not addr or not is_valid_outreach_email(addr):
+                    if not addr or not is_valid_outreach_email(addr) or not is_relevant_contact_title(best.get("position")) or (best.get("verification") or {}).get("status") != "valid":
                         continue
                     full_name = " ".join(
                         p for p in (best.get("first_name"), best.get("last_name")) if p
@@ -389,7 +400,7 @@ class EnrichmentService:
                             "title": person.get("current_job_title") or person.get("title"),
                             "email_source": "prospeo",
                             "email_confidence": 85,
-                            "verified": True,
+                            "verified": False,
                         }
         except Exception as exc:
             logger.warning("Prospeo lookup failed for %s: %s", domain, exc)
@@ -470,7 +481,7 @@ class EnrichmentService:
                             "title": p.get("title"),
                             "email_source": "apollo",
                             "email_confidence": 85,
-                            "verified": True,
+                            "verified": False,
                         }
         except Exception as exc:
             logger.warning("Apollo lookup failed for %s: %s", domain, exc)

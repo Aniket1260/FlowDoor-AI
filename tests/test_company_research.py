@@ -2,6 +2,18 @@ import asyncio
 
 from app.config import Settings
 from app.services.llm import LLMService
+from app.services.company_research import research_query, select_research
+
+
+def test_research_filters_irrelevant_corporate_and_job_hits():
+    hits = [
+        {"title": "AI Infrastructure Architect", "link": "https://accenture.com/careers/jobdetails/1", "snippet": "Apply for this Accenture position"},
+        {"title": "Infrastructure & Capital Projects", "link": "https://accenture.com/services/infrastructure", "snippet": "Accenture large-scale projects"},
+        {"title": "Accenture Open Source", "link": "https://accenture.github.io/", "snippet": "Accenture DevOps Platform is built with open source tools."},
+    ]
+    selected = select_research("Accenture", hits)
+    assert [item["url"] for item in selected] == ["https://accenture.github.io/"]
+    assert "kubernetes" in research_query("Accenture", "DevOps Engineer", "Kubernetes and AWS")
 
 
 def test_draft_prompt_uses_evidence_and_does_not_invent_attachments():

@@ -64,6 +64,16 @@ class TelegramService:
             response.raise_for_status()
             return response.json()
 
+    async def send_job_card(self, to_phone: str, job: Dict[str, Any]) -> Dict[str, Any]:
+        text = (f"{job['company_name']} — {job['role_title']}\n"
+                f"Match: {job.get('match_score', 0)}/100 | {job.get('application_status', 'saved')}\n"
+                f"{job.get('match_reason') or 'Review the listing for fit.'}\n{job.get('job_url') or ''}")
+        return await self._post("sendMessage", {"chat_id": to_phone, "text": text[:MAX_TELEGRAM_TEXT_LEN],
+            "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": [[
+                {"text": "Applied", "callback_data": f"jobapplied:{job['id']}"},
+                {"text": "Skip job", "callback_data": f"jobskip:{job['id']}"},
+            ]]}})
+
     async def send_draft_preview(
         self,
         to_phone: str,

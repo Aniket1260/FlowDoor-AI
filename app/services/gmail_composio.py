@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +207,38 @@ class ComposioGmailService:
         except Exception as exc:
             logger.exception("Error fetching Gmail thread %s: %s", gmail_thread_id, exc)
             raise RuntimeError("Gmail thread could not be checked") from exc
+
+    def fetch_recent_inbox(self, addresses: list[str]) -> list[Dict[str, Any]]:
+        if self.settings.dry_run or not self.settings.composio_configured:
+            raise RuntimeError("Gmail inbox search is unavailable")
+        client = self._get_client()
+        addresses = sorted({a.lower() for a in addresses if re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+", a)})
+        if not addresses:
+            return []
+        if len(addresses) > 100:
+            raise RuntimeError("Too many senders for a complete inbox search")
+        query = "in:inbox newer_than:30d {" + " ".join(f"from:{a}" for a in addresses) + "}"
+        messages: list[Dict[str, Any]] = []
+        page_token = None
+        for _ in range(10):
+            arguments: Dict[str, Any] = {"query": query, "max_results": 100,
+                                         "verbose": True, "include_payload": True}
+            if page_token:
+                arguments["page_token"] = page_token
+            resp = client.tools.execute(slug="GMAIL_FETCH_EMAILS", arguments=arguments,
+                user_id=self.settings.composio_entity_id, dangerously_skip_version_check=True)
+            if not isinstance(resp, dict) or resp.get("successful") is False:
+                raise RuntimeError("Gmail inbox search failed")
+            data = resp.get("data", {})
+            if isinstance(data, dict) and isinstance(data.get("response_data"), dict):
+                data = data["response_data"]
+            if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+                raise RuntimeError("Unrecognized Gmail inbox search response")
+            messages.extend(data["messages"])
+            page_token = data.get("nextPageToken") or data.get("next_page_token")
+            if not page_token:
+                return messages
+        raise RuntimeError("Gmail inbox search exceeded 1000 messages; results incomplete")
 
     def has_thread_reply(self, gmail_thread_id: str) -> bool:
         """Check if a Gmail thread received any reply before sending a follow-up."""

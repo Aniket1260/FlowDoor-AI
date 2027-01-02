@@ -67,3 +67,25 @@ def test_manual_jobs_filters_boards_and_job_help(monkeypatch):
         assert "Last 7 days" in await handler.handle_text("1", "weekly")
 
     asyncio.run(run())
+
+
+def test_job_cards_and_applied_button():
+    class CardMessenger(Messenger):
+        def __init__(self):
+            self.cards = []
+
+        async def send_job_card(self, to_phone, job):
+            self.cards.append(job)
+
+    repo = InMemoryRepository()
+    job = repo.upsert_opportunity({"source": "career_page", "company_name": "Acme", "role_title": "Cloud Engineer", "job_url": "https://example.org/1", "dedupe_key": "card", "match_score": 80})
+    messenger = CardMessenger()
+    handler = WhatsAppCommandHandler(settings=Settings(_env_file=None), repo=repo, whatsapp=messenger, gmail=object())
+
+    async def run():
+        await handler.handle_text("1", "jobs")
+        assert len(messenger.cards) == 1
+        await handler.handle_button("1", f"jobapplied:{job['id']}")
+        assert repo.opportunities[job["id"]]["application_status"] == "applied"
+
+    asyncio.run(run())

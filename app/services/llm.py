@@ -225,7 +225,7 @@ class LLMService:
             "Never pretend to be a customer or conceal the job-seeking purpose. Do not claim a resume is attached unless attachment is explicitly enabled.\n"
             "You write concise, natural, high-converting cold outreach and referral emails for tech roles.\n"
             "Subject line rules:\n"
-            "- Write a UNIQUE, creative, ultra-specific subject line tailored to THIS company and role (4-9 words).\n"
+            "- Lead the subject with a concrete, relevant technical connection supported by the job, research, or the candidate's real work, then identify the company or role. Avoid unsupported claims. Keep it short.\n"
             "- ALWAYS include the actual company name (or post hook like 'Your post about the <Role> role' for LinkedIn/X posts).\n"
             "- NEVER use generic template phrases like 'OpenTofu contributions and your DevOps role', 'your DevOps pipeline', 'your DevOps role', 'Quick question', 'Job application', or 'Seeking opportunity'.\n"
             "- Select a relevant proof point only from the supplied candidate profile.\n"

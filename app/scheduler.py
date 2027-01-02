@@ -9,13 +9,14 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from app.config import Settings, get_settings
 from app.db.client import BaseRepository, get_repository
 from app.services.discovery import DiscoveryService
-from app.services.enrichment import EnrichmentService
+from app.services.enrichment import EnrichmentService, is_valid_outreach_email, is_relevant_contact_title
 from app.services.followup_worker import FollowUpWorker
 from app.services.inbox_monitor import InboxMonitor
 from app.services.llm import LLMService
 from app.services.telegram import TelegramService
 from app.services.whatsapp import WhatsAppService
 from app.services.job_search import digest, get_profile, weekly_summary
+from app.services.company_research import research_query, select_research
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ async def run_discovery_pipeline(
     skipped_unverified = 0
     skipped_cap = 0
     skipped_dup = 0
-    research_cache: Dict[str, List[Dict[str, str]]] = {}
+    research_cache: Dict[tuple[str, str], List[Dict[str, str]]] = {}
     research_queries = 0
     usage = db.get_daily_usage()
     remaining_slots = max(0, cfg.daily_first_email_cap - usage["first_emails_sent"])
@@ -145,6 +146,13 @@ async def run_discovery_pipeline(
             db.update_opportunity(opp["id"], {"status": "skipped"})
             continue
 
+        if (not is_valid_outreach_email(contact_info.get("email", ""))
+                or (contact_info.get("email_source") != "direct"
+                    and (not is_relevant_contact_title(contact_info.get("title")) or not contact_info.get("verified")))):
+            skipped_unverified += 1
+            db.update_opportunity(opp["id"], {"status": "skipped"})
+            continue
+
         # Balanced bounce protection:
         # - Always block guessed pattern emails (careers@/founders@) and support/contact/info (filtered in enrichment.py).
         # - Allow direct post emails, verified=True emails, and high-confidence (>=75) provider emails (catches valid catch-all domains).
@@ -152,11 +160,7 @@ async def run_discovery_pipeline(
             source = contact_info.get("email_source")
             is_verified = bool(contact_info.get("verified", False))
             conf = int(contact_info.get("email_confidence", 0))
-            allowed = (
-                source == "direct"
-                or is_verified
-                or (source in ("hunter", "prospeo", "snov", "apollo") and conf >= 75)
-            )
+            allowed = source == "direct" or is_verified
             if not allowed:
                 logger.info(
                     "Skipping %s — low-confidence/unverified email (%s, verified=%s, conf=%s: %s).",
@@ -210,15 +214,15 @@ async def run_discovery_pipeline(
 
         if cfg.llm_configured:
             research: List[Dict[str, str]] = []
-            company_key = opp["company_name"].strip().lower()
+            company_key = (opp["company_name"].strip().lower(), opp["role_title"].strip().lower())
             if company_key in research_cache:
                 research = research_cache[company_key]
             elif cfg.serper_configured and not cfg.dry_run and research_queries < max(0, cfg.company_research_max_queries_per_run):
                 research_queries += 1
                 try:
-                    company_query = opp['company_name'].replace('"', '')[:100]
-                    hits = await disc.search_serper(f'"{company_query}" engineering infrastructure platform open source', num=5)
-                    research = [{"title": str(h.get("title") or "")[:200], "url": str(h.get("link") or "")[:500], "snippet": str(h.get("snippet") or "")[:500]} for h in hits if h.get("link") and h.get("snippet")][:3]
+                    query = research_query(opp["company_name"], opp["role_title"], opp.get("post_text") or "")
+                    hits = await disc.search_serper(query, num=8)
+                    research = select_research(opp["company_name"], hits)
                 except Exception:
                     logger.warning("Company research failed for %s", opp["company_name"], exc_info=True)
                 research_cache[company_key] = research
@@ -256,8 +260,6 @@ async def run_discovery_pipeline(
 
         if cfg.llm_configured and research:
             db.set_bot_state(f"research:{thread['id']}", json.dumps(research))
-            if send_notifications:
-                await messenger.send_text(target_chat, "Research for " + opp["company_name"] + " (search snippets; verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research))
 
         if send_notifications:
             await messenger.send_draft_preview(
@@ -329,13 +331,6 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
             return
 
         for thread in pending:
-            research_raw = db.get_bot_state(f"research:{thread['id']}")
-            if research_raw:
-                try:
-                    research_items = json.loads(research_raw)
-                    await messenger.send_text(target_chat, "Research for " + thread["company_name"] + " (verify before sending):\n" + "\n".join(f"{item['title']}: {item['url']}\n{item['snippet']}" for item in research_items))
-                except (ValueError, KeyError, TypeError):
-                    logger.warning("Invalid stored company research for %s", thread["id"])
             await messenger.send_draft_preview(
                 to_phone=target_chat,
                 thread_id=thread["id"],
