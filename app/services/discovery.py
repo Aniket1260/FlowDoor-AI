@@ -10,6 +10,7 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.services.llm import load_candidate_profile
+from app.services.mission import campaign_queries
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +304,9 @@ class DiscoveryService:
                         "large",
                     )
                 )
+            if self.settings.mission_january_enabled:
+                queries = campaign_queries(roles, locations, targeting)[:self.settings.mission_search_query_limit]
+                max_per_query = self.settings.mission_results_per_query
             for source, query, default_size in queries:
                 try:
                     hits = await self.search_serper(query, num=max_per_query)
@@ -508,3 +512,4 @@ class DiscoveryService:
                     logger.warning("Ashby fetch failed for %s: %s", slug, exc)
 
         return found
+
