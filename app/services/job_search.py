@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.services.llm import load_candidate_profile
 from app.services.default_boards import default_boards_with
+from app.services.mission import campaign_targeting
 
 
 FILTER_KEY = "job_search_filters"
@@ -16,6 +17,12 @@ def get_profile(settings, repo):
         filters = json.loads(repo.get_bot_state(FILTER_KEY) or "{}")
     except (ValueError, TypeError):
         filters = {}
+    if settings.mission_january_enabled:
+        profile.setdefault("targeting", {}).update(campaign_targeting())
+        if settings.mission_min_annual_compensation_inr:
+            profile["targeting"]["min_annual_compensation_inr"] = settings.mission_min_annual_compensation_inr
+        if settings.mission_notice_days:
+            profile["targeting"]["notice_period_days"] = settings.mission_notice_days
     profile.setdefault("targeting", {}).update(filters)
     profile["target_ats_boards"] = default_boards_with(profile.get("target_ats_boards") or {})
     try:
@@ -33,7 +40,7 @@ def get_profile(settings, repo):
 
 
 def digest(repo):
-    jobs = repo.list_opportunities(limit=500)
+    jobs = repo.list_opportunities(limit=1000)
     threads = repo.list_threads(limit=500)
     now = datetime.now(timezone.utc)
     def due(t):
@@ -54,7 +61,7 @@ def digest(repo):
 
 
 def weekly_summary(repo):
-    jobs = repo.list_opportunities(limit=500)
+    jobs = repo.list_opportunities(limit=1000)
     threads = repo.list_threads(limit=500)
     cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     def recent(value):
@@ -83,3 +90,4 @@ async def job_help(llm, profile, job, kind):
         f"Candidate profile:\n{json.dumps(profile, ensure_ascii=False)}\n\nJob:\n{json.dumps(job, ensure_ascii=False)}",
         temperature=0.2, max_tokens=1800 if kind == "resume" else 700,
     )
+
