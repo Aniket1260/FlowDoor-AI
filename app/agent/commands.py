@@ -19,6 +19,7 @@ from app.services.llm import LLMService
 from app.services.whatsapp import WhatsAppService
 from app.services.job_search import FILTER_KEY, digest, get_profile, job_help, weekly_summary
 from app.services.discovery import make_dedupe_key
+from app.services.job_dedupe import unique_saved_jobs, save_discoveries
 from app.agent.intent import translate_request
 
 logger = logging.getLogger(__name__)
@@ -252,7 +253,7 @@ class WhatsAppCommandHandler:
                 msg = "Use: add job <https://job-url> | <company> | <role> | <optional job description>"
             else:
                 url, company, role = parts[:3]
-                job = self.repo.upsert_opportunity({"source": "career_page", "company_name": company, "role_title": role, "job_url": url, "post_text": parts[3] if len(parts) > 3 else "", "dedupe_key": make_dedupe_key(company, role, url)})
+                job = save_discoveries(self.repo, [{"source": "career_page", "company_name": company, "role_title": role, "job_url": url, "post_text": parts[3] if len(parts) > 3 else "", "dedupe_key": make_dedupe_key(company, role, url)}], self.repo.list_opportunities(limit=1000))[0]
                 if not job.get("match_score") and not job.get("match_reason"):
                     self.repo.update_opportunity(job["id"], {"match_reason": "Manually saved"})
                 if self.settings.llm_configured and not job.get("match_score"):
@@ -327,7 +328,7 @@ class WhatsAppCommandHandler:
             if lower == "applications":
                 rows = [o for o in rows if o.get("application_status", "saved") != "saved"]
             else:
-                rows = [o for o in rows if o.get("application_status", "saved") == "saved" and (o.get("match_score", 0) >= self.settings.min_match_score or o.get("match_reason") == "Manually saved")]
+                rows = unique_saved_jobs(rows, self.settings.min_match_score)
             if not rows:
                 msg = "No matching jobs yet. Send `find` to search." if lower != "applications" else "No tracked applications yet. Use `applied <job id>` after applying."
             elif offset >= len(rows):
@@ -486,14 +487,14 @@ class WhatsAppCommandHandler:
             )
             if res["drafted"]:
                 msg = (
-                    f"Done! Found {res['discovered']} postings, scored {res['scored']}, "
+                    f"Done! Found {res['discovered']} postings ({res.get('saved', res['discovered'])} unique matches), scored {res['scored']}, "
                     f"sent {len(res['drafted'])} draft card(s) above: {', '.join(res['drafted'])}.\n"
                     f"Reply `send all` to approve, or tap Send / Edit / Skip on each."
                 )
             else:
                 sk = res.get("skipped") or {}
                 msg = (
-                    f"Checked {res['discovered']} postings (scored {res['scored']}, "
+                    f"Checked {res['discovered']} postings ({res.get('saved', res['discovered'])} unique matches, scored {res['scored']}, "
                     f"qualified {res.get('candidates', 0)}):\n"
                     f"- No email found: {sk.get('no_email', 0)}\n"
                     f"- Pattern-only skipped: {sk.get('pattern_only', 0)}\n"
