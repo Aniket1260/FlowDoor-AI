@@ -75,6 +75,13 @@ class Settings(BaseSettings):
     followup_interval_hours: int = 2
     min_match_score: int = 50
     max_drafts_per_run: int = 20
+    # Opt-in application campaign; independent of email sending limits.
+    mission_january_enabled: bool = False
+    mission_search_query_limit: int = Field(default=25, ge=1, le=40)
+    mission_results_per_query: int = Field(default=10, ge=1, le=20)
+    mission_score_limit: int = Field(default=80, ge=1, le=150)
+    mission_min_annual_compensation_inr: int = Field(default=0, ge=0)
+    mission_notice_days: int = Field(default=0, ge=0, le=365)
     company_research_max_queries_per_run: int = 3
     require_verified_email: bool = True
     max_contacts_startup: int = 1
@@ -176,3 +183,4 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()
+
