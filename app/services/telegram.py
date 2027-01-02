@@ -65,9 +65,11 @@ class TelegramService:
             return response.json()
 
     async def send_job_card(self, to_phone: str, job: Dict[str, Any]) -> Dict[str, Any]:
+        from app.services.mission import resume_variant
+        variant = f"Resume suggestion: {resume_variant(job['role_title'])}\n" if self.settings.mission_january_enabled else ""
         text = (f"{job['company_name']} — {job['role_title']}\n"
                 f"Match: {job.get('match_score', 0)}/100 | {job.get('application_status', 'saved')}\n"
-                f"{job.get('match_reason') or 'Review the listing for fit.'}\n{job.get('job_url') or ''}")
+                f"{variant}{job.get('match_reason') or 'Review the listing for fit.'}\n{job.get('job_url') or ''}")
         return await self._post("sendMessage", {"chat_id": to_phone, "text": text[:MAX_TELEGRAM_TEXT_LEN],
             "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": [[
                 {"text": "Applied", "callback_data": f"jobapplied:{job['id']}"},
@@ -138,3 +140,4 @@ class TelegramService:
     async def delete_webhook(self) -> Dict[str, Any]:
         """Ensure long polling works even if a webhook was previously set."""
         return await self._post("deleteWebhook", {"drop_pending_updates": False})
+

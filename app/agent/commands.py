@@ -295,7 +295,7 @@ class WhatsAppCommandHandler:
         job_action = re.fullmatch(r"(fit|resume|referral)\s+([a-fA-F0-9-]{4,36})(?:\s*\|\s*(.+))?", raw, re.IGNORECASE | re.DOTALL)
         if job_action:
             kind, identifier, extra = job_action.groups()
-            matches = [o for o in self.repo.list_opportunities(limit=500) if o['id'].lower().startswith(identifier.lower())]
+            matches = [o for o in self.repo.list_opportunities(limit=1000) if o['id'].lower().startswith(identifier.lower())]
             if len(matches) != 1:
                 msg = "Job ID not found or ambiguous. Send `jobs` or `applications` to find it."
             elif not self.settings.llm_configured:
@@ -317,8 +317,12 @@ class WhatsAppCommandHandler:
             await self.whatsapp.send_text(from_phone, msg)
             return msg
 
-        if lower in ("jobs", "shortlist", "applications"):
-            rows = self.repo.list_opportunities(limit=500)
+        page_match = re.fullmatch(r"(jobs|shortlist|applications)(?:\s+([1-9]\d{0,2}))?", lower)
+        if page_match:
+            lower, page_text = page_match.groups()
+            page = int(page_text or 1)
+            offset = (page - 1) * 10
+            rows = self.repo.list_opportunities(limit=1000)
             rows = [o for o in rows if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")]
             if lower == "applications":
                 rows = [o for o in rows if o.get("application_status", "saved") != "saved"]
@@ -326,13 +330,19 @@ class WhatsAppCommandHandler:
                 rows = [o for o in rows if o.get("application_status", "saved") == "saved" and (o.get("match_score", 0) >= self.settings.min_match_score or o.get("match_reason") == "Manually saved")]
             if not rows:
                 msg = "No matching jobs yet. Send `find` to search." if lower != "applications" else "No tracked applications yet. Use `applied <job id>` after applying."
+            elif offset >= len(rows):
+                msg = f"No jobs on page {page}. Last page: {(len(rows) + 9) // 10}."
             else:
+                page_rows = rows[offset:offset + 10]
+                navigation = f"Page {page}/{(len(rows) + 9) // 10} | {len(rows)} results. Use {lower} <page>."
                 if lower in ("jobs", "shortlist") and hasattr(self.whatsapp, "send_job_card"):
-                    for job in rows[:10]:
+                    for job in page_rows:
                         await self.whatsapp.send_job_card(from_phone, job)
-                    return f"Showing {min(len(rows), 10)} job cards."
+                    await self.whatsapp.send_text(from_phone, navigation)
+                    return f"Showing {len(page_rows)} job cards. {navigation}"
                 lines = ["Applications:" if lower == "applications" else "Job shortlist (check the listing before applying):"]
-                for o in rows[:10]:
+                lines.append(navigation)
+                for o in page_rows:
                     lines.append(f"\n{o['id'][:8]} | {o['company_name']} | {o['role_title']}\nScore: {o.get('match_score', 0)}/100 | {o.get('application_status', 'saved')}\n{(o.get('match_reason') or 'Review the listing for fit.')[:180]}\n{o['job_url']}")
                 lines.append("\nUse `applied <id>`, `interview <id>`, `rejected <id>`, `offer <id>`, or `skip job <id>`.")
                 msg = "\n".join(lines)
@@ -342,7 +352,7 @@ class WhatsAppCommandHandler:
         application_command = re.fullmatch(r"(applied|interview|rejected|offer|saved|skip job)\s+([a-fA-F0-9-]{4,36})", raw, re.IGNORECASE)
         if application_command:
             action, identifier = application_command.groups()
-            matches = [o for o in self.repo.list_opportunities(limit=500) if o['id'].lower().startswith(identifier.lower())]
+            matches = [o for o in self.repo.list_opportunities(limit=1000) if o['id'].lower().startswith(identifier.lower())]
             if len(matches) != 1:
                 msg = "Job ID not found or ambiguous. Send `jobs` or `applications` and use the displayed ID."
             else:
@@ -613,7 +623,7 @@ class WhatsAppCommandHandler:
                 "- `fit <id>` / `resume <id>` / `referral <id>` - job-specific assistance\n"
                 "- `filters` - view and change search preferences\n"
                 "- `boards` / `board add <type> <slug>` - manage company career feeds\n"
-                "- `jobs` - ranked job links and match reasons\n"
+                "- `jobs` - ranked job links and match reasons (jobs 2 for page 2)\n"
                 "- `applied <id>` / `interview <id>` / `rejected <id>` / `offer <id>` - track progress\n"
                 "- `skip job <id>` / `saved <id>` - update shortlist\n"
                 "- `applications` - view tracked applications\n"
@@ -671,3 +681,4 @@ class WhatsAppCommandHandler:
         )
         await self.whatsapp.send_text(from_phone, msg)
         return msg
+

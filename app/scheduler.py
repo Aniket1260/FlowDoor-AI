@@ -17,6 +17,7 @@ from app.services.telegram import TelegramService
 from app.services.whatsapp import WhatsAppService
 from app.services.job_search import digest, get_profile, weekly_summary
 from app.services.company_research import research_query, select_research
+from app.services.mission import balanced_scoring_order
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,8 @@ async def run_discovery_pipeline(
 
     draft_limit = max_drafts if max_drafts is not None else cfg.max_drafts_per_run
 
-    raw_items = await disc.discover_all(profile=get_profile(cfg, db))
+    profile = get_profile(cfg, db)
+    raw_items = await disc.discover_all(profile=profile)
     saved: List[Dict[str, Any]] = []
     for item in raw_items:
         row = db.upsert_opportunity(item)
@@ -57,11 +59,19 @@ async def run_discovery_pipeline(
 
     # Score newly discovered opportunities (Groq auto-fallback lets us score larger batches)
     scored_count = 0
-    for opp in db.list_opportunities(status="new", min_score=0, limit=100):
-        if scored_count >= 35:
+    # Prioritize fresh discoveries and deduplicate before scoring; older scores
+    # must not consume the entire scan when a shortlist grows.
+    score_limit = cfg.mission_score_limit if cfg.mission_january_enabled else 35
+    backlog = db.list_opportunities(status="new", min_score=0, limit=1000 if cfg.mission_january_enabled else 100)
+    score_pool = {o["id"]: o for o in (saved + backlog if cfg.mission_january_enabled else backlog)}
+    score_rows = score_pool.values()
+    if cfg.mission_january_enabled:
+        score_rows = balanced_scoring_order(score_rows)
+    for opp in score_rows:
+        if scored_count >= score_limit:
             break
         if cfg.llm_configured:
-            if opp.get("match_score", 0) > 0:
+            if opp.get("match_score", 0) > 0 or (cfg.mission_january_enabled and opp.get("match_reason")) or opp.get("status") != "new":
                 continue
             try:
                 score_info = await model.score_opportunity(
@@ -69,7 +79,7 @@ async def run_discovery_pipeline(
                     role_title=opp["role_title"],
                     source=opp["source"],
                     post_text=opp.get("post_text") or "",
-                    profile=get_profile(cfg, db),
+                    profile=profile,
                 )
                 db.update_opportunity(
                     opp["id"],
@@ -403,3 +413,4 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
     scheduler.add_job(_job_weekly, "cron", day_of_week="mon", hour=cfg.morning_digest_hour,
                       minute=cfg.morning_digest_minute, id="flowdoor_weekly", replace_existing=True)
     return scheduler
+

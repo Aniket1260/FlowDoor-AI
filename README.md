@@ -58,3 +58,23 @@ The default direct feeds include Cloudflare, Datadog, Grafana Labs, MongoDB, Git
    - Expose port `8000` with ngrok or Cloudflare Tunnel.
    - Set Callback URL to `https://<your-tunnel>/webhooks/whatsapp` and Verify Token to match `WHATSAPP_VERIFY_TOKEN` in `.env`.
    - Trigger a sample card via `POST /api/dev/send-test-draft`.
+
+
+## High-volume application campaign (opt-in)
+
+Set the following **service environment variables** (not in the public repository):
+
+```env
+MISSION_JANUARY_ENABLED=true
+MISSION_SEARCH_QUERY_LIMIT=25
+MISSION_RESULTS_PER_QUERY=10
+MISSION_SCORE_LIMIT=80
+```
+
+Optionally set `MISSION_MIN_ANNUAL_COMPENSATION_INR` and `MISSION_NOTICE_DAYS` to your own thresholds. Unknown compensation, sponsorship and joining dates must be verified before applying. The mode searches five engineering families across Indian and remote jobs, public ATS feeds and indexed international sponsorship listings. Saved Telegram filters override defaults; inspect with `filters` and adjust or use `filter reset` if you intend to clear all overrides (including exclusions). International listings are not automatically verified to sponsor a visa.
+
+- `find` runs discovery; `jobs`, `jobs 2`, `jobs 3` browse ten results at a time, up to the first 1,000 ranked records.
+- Job cards suggest a resume family based on title; choose the appropriate private local PDF after reading the job description. PDFs are not stored in the public repository.
+- `applied <id>`, `interview <id>`, `rejected <id>`, `offer <id>` track application status; `applications 2` pages through records.
+- Search cap is **25 indexed queries per run** by default (plus free configured ATS reads), not a daily cap. Scoring is capped at 80 opportunities per run. These are upper bounds, not unique job or application guarantees. Repeated `find` runs consume provider credits. Check provider usage after a trial.
+- Existing daily email caps, contact limits and draft-approval workflow are unchanged. Applying is manual. Turn the campaign off by setting `MISSION_JANUARY_ENABLED=false`.
