@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from app.services.llm import load_candidate_profile
 from app.services.default_boards import default_boards_with
 from app.services.mission import campaign_targeting
+from app.services.job_dedupe import unique_saved_jobs
 
 
 FILTER_KEY = "job_search_filters"
@@ -49,7 +50,7 @@ def digest(repo):
             return value <= now
         except (ValueError, TypeError):
             return False
-    saved = [j for j in jobs if j.get("application_status", "saved") == "saved" and j.get("job_url") and j.get("source") not in ("linkedin_referral", "x_post")]
+    saved = unique_saved_jobs(jobs)
     pending = [t for t in threads if t.get("status") == "pending_approval"]
     replies = [t for t in threads if t.get("status") in ("replied", "interview")]
     followups = [t for t in threads if t.get("status") == "sent" and due(t)]

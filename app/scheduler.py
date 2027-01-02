@@ -18,6 +18,7 @@ from app.services.whatsapp import WhatsAppService
 from app.services.job_search import digest, get_profile, weekly_summary
 from app.services.company_research import research_query, select_research
 from app.services.mission import balanced_scoring_order
+from app.services.job_dedupe import save_discoveries, unique_saved_jobs, unique_outreach_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,8 @@ async def run_discovery_pipeline(
 
     profile = get_profile(cfg, db)
     raw_items = await disc.discover_all(profile=profile)
-    saved: List[Dict[str, Any]] = []
-    for item in raw_items:
-        row = db.upsert_opportunity(item)
-        saved.append(row)
+    existing = db.list_opportunities(limit=1000)
+    saved = save_discoveries(db, raw_items, existing)
 
     # Score newly discovered opportunities (Groq auto-fallback lets us score larger batches)
     scored_count = 0
@@ -64,7 +63,7 @@ async def run_discovery_pipeline(
     score_limit = cfg.mission_score_limit if cfg.mission_january_enabled else 35
     backlog = db.list_opportunities(status="new", min_score=0, limit=1000 if cfg.mission_january_enabled else 100)
     score_pool = {o["id"]: o for o in (saved + backlog if cfg.mission_january_enabled else backlog)}
-    score_rows = score_pool.values()
+    score_rows = unique_outreach_candidates(list(score_pool.values()), db.list_opportunities(limit=1000))
     if cfg.mission_january_enabled:
         score_rows = balanced_scoring_order(score_rows)
     for opp in score_rows:
@@ -112,6 +111,7 @@ async def run_discovery_pipeline(
     candidates = db.list_opportunities(
         status="new", min_score=cfg.min_match_score, limit=max(60, draft_limit * 4)
     )
+    candidates = unique_outreach_candidates(candidates, db.list_opportunities(limit=1000))
     for opp in candidates:
         if len(drafted) >= draft_limit:
             break
@@ -322,9 +322,7 @@ def create_scheduler(settings: Optional[Settings] = None) -> AsyncIOScheduler:
 
         await messenger.send_text(target_chat, digest(db))
 
-        jobs = [o for o in db.list_opportunities(min_score=cfg.min_match_score, limit=100)
-                if o.get("job_url") and o.get("source") not in ("linkedin_referral", "x_post")
-                and o.get("application_status", "saved") == "saved"][:5]
+        jobs = unique_saved_jobs(db.list_opportunities(limit=1000), cfg.min_match_score)[:5]
         if jobs:
             lines = ["Today's job shortlist (check each listing before applying):"]
             for job in jobs:

@@ -11,6 +11,7 @@ import httpx
 from app.config import Settings, get_settings
 from app.services.llm import load_candidate_profile
 from app.services.mission import campaign_queries
+from app.services.job_dedupe import canonical_url
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def make_dedupe_key(company_name: str, role_title: str, job_url: str = "") -> st
     """Stable deduplication key across all 6 discovery channels."""
     norm_company = re.sub(r"[^a-z0-9]+", "", company_name.lower())
     norm_role = re.sub(r"[^a-z0-9]+", "", role_title.lower())
-    url_part = job_url.split("?")[0].rstrip("/").lower() if job_url else ""
+    url_part = canonical_url(job_url)
     raw = f"{norm_company}|{norm_role}|{url_part}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 

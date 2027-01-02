@@ -78,3 +78,9 @@ Optionally set `MISSION_MIN_ANNUAL_COMPENSATION_INR` and `MISSION_NOTICE_DAYS` t
 - `applied <id>`, `interview <id>`, `rejected <id>`, `offer <id>` track application status; `applications 2` pages through records.
 - Search cap is **25 indexed queries per run** by default (plus free configured ATS reads), not a daily cap. Scoring is capped at 80 opportunities per run. These are upper bounds, not unique job or application guarantees. Repeated `find` runs consume provider credits. Check provider usage after a trial.
 - Existing daily email caps, contact limits and draft-approval workflow are unchanged. Applying is manual. Turn the campaign off by setting `MISSION_JANUARY_ENABLED=false`.
+
+### Duplicate vacancies
+
+Discovery reuses existing opportunity IDs when a vacancy identity can be established. Tracking parameters are ignored, identity-bearing URL parameters are preserved, and explicit matching employer requisition IDs can link different sources. Opaque Google redirect aliases are paired with a direct listing only when employer/title match and exactly one compatible direct vacancy exists. Different or ambiguous requisitions are retained rather than risking the loss of real jobs. The system does not follow opaque links or claim to verify their destination.
+
+The shortlist (`jobs`), morning digest and discovery pipeline collapse confident duplicates, prefer direct ATS links where available, and hide aliases of already tracked/skipped applications. Existing DB rows and application history are not deleted or merged; `applications` continues to show the original tracked records. The discovery report distinguishes raw postings from unique matches in that run (including existing matches). Matching against history is bounded by the first 1,000 ranked records. Email-address deduplication and sending/approval limits are unchanged.
